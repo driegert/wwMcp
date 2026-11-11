@@ -80,6 +80,52 @@ def test_wire_allowlist():
     assert set(w) == {"format", "text", "answer", "webwork"}
 
 
+def test_wire_sub_method():
+    base = {"format": "tf", "text": "s", "is_true": True}
+    assert "sub_method" not in logic.to_wire_question(base)  # absent = keep
+    assert logic.to_wire_question({**base, "sub_method": " single_mean "})["sub_method"] == "single_mean"
+    # every spelling of "general" is sent as an explicit null (clears on PATCH)
+    for general in (None, "", "  ", "general", "General"):
+        w = logic.to_wire_question({"sub_method": general}, fmt="true_false")
+        assert "sub_method" in w and w["sub_method"] is None
+    # a method-only edit carries nothing else but the pinned format
+    assert logic.to_wire_question({"sub_method": "two_prop"}, fmt="true_false") == {
+        "format": "true_false", "sub_method": "two_prop"}
+    for bad in (3, True, ["single_mean"]):
+        with pytest.raises(ValueError):
+            logic.to_wire_question({**base, "sub_method": bad})
+
+
+def test_filter_questions_by_method():
+    rows = [
+        {"question_id": "a", "sub_method": None},
+        {"question_id": "b", "sub_method": "single_mean"},
+        {"question_id": "c", "sub_method": "two_prop"},
+        {"question_id": "d"},  # an older wwApi: no key at all
+    ]
+    ids = lambda **kw: [r["question_id"] for r in logic.filter_questions(rows, **kw)]
+    assert ids() == ["a", "b", "c", "d"]
+    assert ids(sub_method="single_mean") == ["b"]
+    assert ids(sub_method="general") == ["a", "d"]
+    assert ids(sub_method=" General ") == ["a", "d"]  # same spellings as the wire form
+    assert ids(sub_method=" single_mean ") == ["b"]
+    assert ids(sub_method="paired_mean") == []
+
+
+def test_concept_methods():
+    tf = {"kind": "tf", "role": "concept", "applies_to": ["single_mean", "two_prop"]}
+    other = {"kind": "identify_population", "applies_to": ["single_mean"]}
+    assert logic.concept_methods({"kind_registry": [other, tf]}) == ["single_mean", "two_prop"]
+    assert logic.concept_methods({"kind_registry": {"x": other, "tf": tf}}) == ["single_mean", "two_prop"]
+    assert logic.concept_methods({"kind_registry": [{"kind": "tf", "applies_to": "single_mean"}]}) == ["single_mean"]
+    # older server, or an unknown shape: "cannot say", never a guess
+    assert logic.concept_methods({}) is None
+    assert logic.concept_methods({"kind_registry": [other]}) is None
+    assert logic.concept_methods({"kind_registry": "nope"}) is None
+    for bad in ([], None, ["single_mean", 3], ""):
+        assert logic.concept_methods({"kind_registry": [{"kind": "tf", "applies_to": bad}]}) is None
+
+
 def test_wire_pinned_format_wins():
     # an edit cannot switch format: the stored row's format is pinned
     w = logic.to_wire_question({"format": "mc", "is_true": True}, fmt="true_false")
@@ -126,7 +172,8 @@ def test_filter_questions():
 def test_compact_question():
     c = logic.compact_question(ROWS[0])
     assert c == {"question_id": "q1", "format": "true_false", "status": "draft",
-                 "tags": ["a"], "text": "x", "correct": "False"}
+                 "tags": ["a"], "sub_method": None, "text": "x", "correct": "False"}
+    assert logic.compact_question({**ROWS[0], "sub_method": "two_prop"})["sub_method"] == "two_prop"
     assert logic.compact_question(ROWS[2])["correct"] is None
 
 

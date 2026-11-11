@@ -87,6 +87,8 @@ async def run(llm: bool, owner: str) -> int:
         for fmt in ("tf", "mc"):
             g = await call("authoring_guide", kind="question", format=fmt)
             check(g.get("ok") and g.get("house_rules") and g.get("shape"), f"authoring_guide question {fmt}", str(g)[:200])
+            check("single_mean" in (g.get("methods") or []), f"authoring_guide question {fmt} lists the methods",
+                  str(g.get("methods_unavailable") or g.get("methods")))
         g = await call("authoring_guide", kind="scenario")
         methods = [m["sub_method"] for m in g.get("sub_methods", [])]
         check("single_mean" in methods, "authoring_guide scenario method list", str(g)[:200])
@@ -117,6 +119,7 @@ async def run(llm: bool, owner: str) -> int:
             {"format": "tf", "text": f"[smoke {stamp}] The sample mean is a statistic.",
              "is_true": True, "tags": [TAG]},
             {"format": "mc", "text": f"[smoke {stamp}] Which of these is a parameter?", "tags": [TAG],
+             "sub_method": "paired_mean",
              "choices": [{"text": "The population mean", "correct": True},
                          {"text": "The sample mean", "correct": False},
                          {"text": "The sample size", "correct": False}]},
@@ -140,6 +143,26 @@ async def run(llm: bool, owner: str) -> int:
         row = (await call("list_questions", question_id=tf_id))["questions"][0]
         check(row["correct"] == "False", "update_question_draft changed the answer", str(row))
 
+        # --- the method field (wwApi schema v6): set, filter, keep, clear
+        check(row.get("sub_method", "missing") is None and qs[1].get("sub_method") == "paired_mean",
+              "a new question is general unless saved with a method", f"{row} / {str(qs[1])[:200]}")
+        u = await call("update_question_draft", question_id=tf_id, changes={"sub_method": "single_mean"})
+        check(u.get("ok") and u.get("sub_method") == "single_mean", "update_question_draft sets a method", str(u)[:300])
+        by_m = await call("list_questions", tag=TAG, sub_method="single_mean")
+        gen = await call("list_questions", tag=TAG, sub_method="general")
+        check(tf_id in {q["question_id"] for q in by_m["questions"]}
+              and mc_id not in {q["question_id"] for q in by_m["questions"]}
+              and not {tf_id, mc_id} & {q["question_id"] for q in gen["questions"]},
+              "list_questions filters by method")
+        u = await call("update_question_draft", question_id=tf_id, changes={"webwork": True})
+        check(u.get("ok") and u.get("sub_method") == "single_mean", "an edit without sub_method keeps the method", str(u)[:300])
+        r = await call("update_question_draft", question_id=tf_id, changes={"sub_method": "linear_regression_nope"})
+        check(not r.get("ok") and r.get("http_status") == 422, "an unknown method is refused by wwApi", str(r)[:300])
+        u = await call("update_question_draft", question_id=tf_id, changes={"sub_method": None})
+        check(u.get("ok") and u.get("sub_method", "missing") is None, "sub_method null clears to general", str(u)[:300])
+        gen = await call("list_questions", tag=TAG, sub_method="general")
+        check(tf_id in {q["question_id"] for q in gen["questions"]}, "list_questions filters by general")
+
         r = await call("edit_live_question", question_id=tf_id, changes={"text": "x"})
         check(not r.get("ok") and "draft" in r.get("error", ""), "edit_live_question refuses a draft", str(r))
         r = await call("tag_live", tag="test2", question_id=tf_id)
@@ -158,11 +181,18 @@ async def run(llm: bool, owner: str) -> int:
         check(not r.get("ok") and "valid id" in r.get("error", ""), "ids are checked before they reach a URL", str(r))
         r = await call("list_questions", format="essay")
         check(not r.get("ok"), "list_questions rejects an unknown format")
+        r = await call("list_questions", sub_method="pairedMeans")
+        check(not r.get("ok") and "paired_mean" in r.get("error", ""), "list_questions rejects an unknown method", str(r))
         r = await call("edit_live_question", question_id=tf_id, changes={"tags": ["nope"]})
         check(not r.get("ok"), "edit_live_question refuses tags")
         e = await call("edit_live_question", question_id=tf_id,
                        changes={"text": f"[smoke {stamp}] The sample mean is a parameter (edited live)."})
         check(e.get("ok") and "edited live" in e.get("text", ""), "edit_live_question", str(e)[:300])
+
+        e = await call("edit_live_question", question_id=tf_id, changes={"sub_method": "two_prop"})
+        check(e.get("ok") and e.get("sub_method") == "two_prop", "edit_live_question sets a method", str(e)[:300])
+        e = await call("edit_live_question", question_id=tf_id, changes={"sub_method": "general"})
+        check(e.get("ok") and e.get("sub_method", "missing") is None, "edit_live_question clears it", str(e)[:300])
 
         t = await call("tag_live", tag="test2", question_id=tf_id)
         check(t.get("ok"), "tag_live question", str(t))

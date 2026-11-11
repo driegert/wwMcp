@@ -73,6 +73,16 @@ The draft/live split on questions is enforced by wwApi, not only here: both
 edit tools send `expect_status` with the PATCH and wwApi refuses (409) if the
 row is in another status, so an approve landing mid-edit cannot turn a draft
 edit into a live one.
+**Method on a question** (added 2026-11-11, wwApi schema v6). A concept
+question may carry `sub_method`; null means general. It rides the existing
+question tools, so there is no new tool and no guard change: on a draft it is
+free, on an approved question it goes through `edit_live_question` because it
+changes which bundles can draw the question. Key presence is the contract:
+absent keeps, null (also `""` or `"general"`) clears. The allowed methods are
+read from `GET /v1/methods` (what the `tf` kind applies to), never copied
+here. The drafting model is never given a method. Not built: a tool over
+`POST /v1/problem-check` for concept pool sizes.
+
 There is no `edit_live_scenario`: wwApi only edits draft/failed scenarios, so a
 scenario fix is unapprove -> edit -> approve (seed block is stable across that).
 

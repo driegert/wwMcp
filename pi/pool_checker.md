@@ -9,7 +9,7 @@ You are a Pool Check Subagent. Your caller is about to add concept questions to 
 
 ## Steps
 
-1. Call `mcp__wwapi__list_questions` once with the `tag` you were given (leave `compact` at its default). This is the existing pool: each row has `question_id`, `format`, `status`, `text` and `correct`.
+1. Call `mcp__wwapi__list_questions` once with the `tag` you were given (leave `compact` at its default). This is the existing pool: each row has `question_id`, `format`, `status`, `sub_method`, `text` and `correct`. Do not let `sub_method` change a verdict: two questions on the same fact repeat each other whichever method they are pinned to. When the existing row has a `sub_method`, add it after the quote (`[single_mean]`) so the instructor can see a deliberate per-method variant.
 2. Compare every candidate against every existing row.
 3. Report one line per candidate, in the order given.
 

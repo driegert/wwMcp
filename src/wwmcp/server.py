@@ -64,6 +64,10 @@ QUESTION_SHAPE = {
         "tags: lowercase, ^[a-z0-9][a-z0-9_-]{0,63}$; a question with no tag "
         "is never served, even once approved",
         "webwork: optional boolean, default true",
+        "sub_method: optional. Leave it out (or null) for a general question, "
+        "which any practice bundle may draw. A method name restricts the "
+        "question to bundles that draw that method; see `methods`. The "
+        "instructor decides this, so do not set one unless they asked",
     ],
 }
 
@@ -103,6 +107,15 @@ def _edit_question(
         return _fail("changes is empty")
     if "format" in changes:
         return _fail("format cannot be changed; create a new question instead")
+    # A misspelt key (`submethod`) would otherwise be dropped by the allowlist
+    # and the edit reported as a success that changed less than was asked.
+    unknown = sorted(k for k in changes if k not in logic.CHANGE_KEYS)
+    if unknown:
+        return _fail(
+            f"changes holds keys that cannot be edited: {', '.join(map(str, unknown))}. "
+            f"Editable: {', '.join(k for k in logic.CHANGE_KEYS if k != 'format')}. "
+            "Nothing was changed."
+        )
     if expect == "approved" and "tags" in changes:
         return _fail("tags cannot change here; use tag_live / untag_live")
     row, err = _question_row(question_id)
@@ -175,13 +188,24 @@ def authoring_guide(kind: str, format: str = "", sub_method: str = "") -> dict[s
         r = a.get("/v1/draft/questions/prompt", format=fmt)
         if not r["ok"]:
             return r
-        return {
+        out = {
             "ok": True, "kind": "question", "format": fmt,
             "how_to_read": GUIDE_PREFACE,
             "house_rules": r.get("system_prompt"),
             "shape": QUESTION_SHAPE[fmt],
             "shape_notes": QUESTION_SHAPE["notes"],
         }
+        m = a.get("/v1/methods")
+        methods = logic.concept_methods(m) if m["ok"] else None
+        if methods is None:
+            out["methods_unavailable"] = (
+                "this wwApi did not list the methods a question can be pinned "
+                "to. Save questions as general (no sub_method) and tell the "
+                "instructor."
+            )
+        else:
+            out["methods"] = methods
+        return out
     if kind == "scenario":
         if not sub_method:
             return a.get("/v1/scenario-fields")
@@ -235,24 +259,35 @@ def list_pools(kind: str = "both", tag: str = "", user: str = "") -> dict[str, A
 @mcp.tool()
 def list_questions(
     tag: str = "", format: str = "", status: str = "",
-    question_id: str = "", compact: bool = True,
+    question_id: str = "", compact: bool = True, sub_method: str = "",
 ) -> dict[str, Any]:
     """Your own concept questions (the key's instructor), filtered.
 
     tag / format ("tf"|"mc") / status ("draft"|"approved"|"retired") narrow
-    the list; question_id fetches one. compact=true (default) returns stem,
-    correct answer, tags and status only; compact=false returns full objects
-    with every choice (use it before editing one)."""
+    the list; question_id fetches one. sub_method keeps the questions pinned
+    to that method; sub_method="general" keeps the ones with no method (each
+    row's sub_method is null when general). compact=true (default) returns
+    id, stem, correct answer, tags, method and status only; compact=false returns
+    full objects with every choice (use it before editing one)."""
     if format and not logic.canonical_format(format):
         return _fail("format must be tf (true_false) or mc (multiple_choice)")
     if status and status not in logic.STATUSES:
         return _fail(f"status must be one of: {', '.join(logic.STATUSES)}")
+    sub_method = sub_method.strip()
+    if sub_method and sub_method.lower() != logic.GENERAL:
+        # A misspelt method would read as "nothing is pinned to it" (n=0).
+        m = api().get("/v1/methods")
+        known = logic.concept_methods(m) if m["ok"] else None
+        if known is not None and sub_method not in known:
+            return _fail(
+                f'sub_method must be "general" or one of: {", ".join(known)}'
+            )
     r = api().get("/v1/questions")
     if not r["ok"]:
         return r
     rows = logic.filter_questions(
         r.get("questions") or [], tag=tag, fmt=format, status=status,
-        question_id=question_id,
+        question_id=question_id, sub_method=sub_method,
     )
     if compact:
         rows = [logic.compact_question(x) for x in rows]
@@ -326,6 +361,8 @@ def save_question_drafts(questions: list[dict[str, Any]]) -> dict[str, Any]:
       {"format": "tf", "text": "...", "is_true": true, "tags": ["tag"]}
       {"format": "mc", "text": "...", "tags": ["tag"],
        "choices": [{"text": "...", "correct": true}, {"text": "...", "correct": false}, ...]}
+    Optional on either: "sub_method": "<method>" pins the question to one
+    method (authoring_guide lists them); leave it out for a general question.
     A candidate object from server_draft_questions is also accepted as it
     came back; add "tags": ["<tag>"] to each one first. Returns the saved
     questions with their new ids."""
@@ -353,9 +390,11 @@ def save_scenario_draft(sub_method: str, fields: dict[str, Any]) -> dict[str, An
 @mcp.tool()
 def update_question_draft(question_id: str, changes: dict[str, Any]) -> dict[str, Any]:
     """Edit one of your DRAFT concept questions. `changes` holds only the
-    parts to change: text, tags (replaces the set), webwork, and/or the answer
-    (is_true for true/false, choices for multiple choice). Format cannot
-    change. Refuses approved questions; edit_live_question is for those."""
+    parts to change: text, tags (replaces the set), webwork, sub_method,
+    and/or the answer (is_true for true/false, choices for multiple choice).
+    sub_method: a method name pins the question to it, null makes it general
+    again; leave the key out to keep what it has. Format cannot change.
+    Refuses approved questions; edit_live_question is for those."""
     return _edit_question(
         question_id, changes, expect="draft", other_tool="edit_live_question"
     )
@@ -405,6 +444,8 @@ def server_draft_questions(
             body["question"] = logic.to_wire_question(revise_question, fmt=fmt)
         except ValueError as e:
             return _fail(str(e))
+        # The drafting model is never given the method; the instructor sets it.
+        body["question"].pop("sub_method", None)
         body["instruction"] = instruction
     else:
         if not 1 <= n <= 20:
@@ -476,8 +517,11 @@ def unapprove_scenario(scenario_id: str) -> dict[str, Any]:
 def edit_live_question(question_id: str, changes: dict[str, Any]) -> dict[str, Any]:
     """CONFIRMED. Edit an APPROVED concept question in place (typo fixes).
     Students who have not yet been served it see the new version. `changes`
-    may hold text, webwork, and/or the answer (is_true or choices). Not
-    format, and not tags: use tag_live / untag_live for those."""
+    may hold text, webwork, sub_method, and/or the answer (is_true or
+    choices). Not format, and not tags: use tag_live / untag_live for those.
+    sub_method (a method name, or null for general) changes which practice
+    bundles can draw the question, so it can shrink or grow a pool that a
+    WeBWorK problem already depends on."""
     return _edit_question(
         question_id, changes, expect="approved", other_tool="update_question_draft"
     )

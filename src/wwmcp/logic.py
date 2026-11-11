@@ -19,7 +19,10 @@ FORMAT_ALIASES = {
 
 
 STATUSES = ("draft", "approved", "retired")
-WIRE_KEYS = ("format", "text", "answer", "tags", "webwork")
+WIRE_KEYS = ("format", "text", "answer", "tags", "webwork", "sub_method")
+GENERAL = "general"  # list filter word for "no method" (sub_method is null)
+# Every key an edit's `changes` may hold: the wire keys plus the short forms.
+CHANGE_KEYS = WIRE_KEYS + ("is_true", "choices", "randomize_choices")
 
 # wwApi ids: q_<owner>_<NNNN>, <prefix>_<owner>_<NN>, bank ids like sm_01.
 # Checked before an id is put in a URL path.
@@ -84,6 +87,15 @@ def to_wire_question(q: dict[str, Any], fmt: str | None = None) -> dict[str, Any
             }
         else:
             raise ValueError("format must be tf (true_false) or mc (multiple_choice)")
+    # sub_method: key PRESENCE is wwApi's contract (absent keeps, null clears
+    # to general), so a present key is always sent. "" and "general" are
+    # spellings of null; whether a name is a real method is wwApi's check.
+    if "sub_method" in q:
+        sm = q["sub_method"]
+        if sm is not None and not isinstance(sm, str):
+            raise ValueError("`sub_method` must be a method name, or null for general")
+        sm = (sm or "").strip()
+        q["sub_method"] = None if sm.lower() in ("", GENERAL) else sm
     # Allowlist: only wwApi's question fields ever leave here. A caller cannot
     # smuggle status, owner or expect_status through `changes` (wwApi drops
     # unknown keys too; this does not rely on it).
@@ -105,6 +117,7 @@ def compact_question(row: dict[str, Any]) -> dict[str, Any]:
         "format": row.get("format"),
         "status": row.get("status"),
         "tags": row.get("tags") or [],
+        "sub_method": row.get("sub_method"),
         "text": row.get("text"),
         "correct": correct_answer(row),
     }
@@ -117,8 +130,13 @@ def filter_questions(
     fmt: str = "",
     status: str = "",
     question_id: str = "",
+    sub_method: str = "",
 ) -> list[dict[str, Any]]:
+    """sub_method: a method name keeps the questions pinned to it; "general"
+    keeps the ones with no method."""
     want_fmt = canonical_format(fmt) if fmt else None
+    sub_method = (sub_method or "").strip()
+    want_method = None if sub_method.lower() == GENERAL else sub_method
     out = []
     for r in rows:
         if question_id and r.get("question_id") != question_id:
@@ -129,8 +147,28 @@ def filter_questions(
             continue
         if status and r.get("status") != status:
             continue
+        if sub_method and (r.get("sub_method") or None) != want_method:
+            continue
         out.append(r)
     return out
+
+
+def concept_methods(methods_resp: dict[str, Any]) -> list[str] | None:
+    """The methods a concept question may be pinned to, from GET /v1/methods:
+    what the `tf` kind applies to. None when this wwApi does not say (older
+    server, or a response shape this code does not know)."""
+    reg = methods_resp.get("kind_registry")
+    kinds = list(reg.values()) if isinstance(reg, dict) else reg
+    if not isinstance(kinds, list):
+        return None
+    for k in kinds:
+        if isinstance(k, dict) and k.get("kind") == "tf":
+            m = k.get("applies_to")
+            if isinstance(m, str) and m:
+                return [m]
+            if isinstance(m, list) and m and all(isinstance(x, str) for x in m):
+                return list(m)
+    return None
 
 
 def filter_scenarios(
