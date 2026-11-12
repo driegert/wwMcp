@@ -39,10 +39,11 @@ In `PROFILE_TOOLS`, add the authoring profile:
 		wwapi: [
 			"whoami", "authoring_guide", "list_pools", "list_questions", "list_scenarios",
 			"scenario_status", "preview_scenario", "save_question_drafts", "save_scenario_draft",
-			"update_question_draft", "update_scenario_draft",
+			"update_question_draft", "update_scenario_draft", "restore_question",
 			"server_draft_questions", "server_draft_scenario",
 			"approve_question", "unapprove_question", "approve_scenario", "unapprove_scenario",
 			"edit_live_question", "tag_live", "untag_live",
+			"archive_question", "delete_question_draft",
 		],
 	},
 ```

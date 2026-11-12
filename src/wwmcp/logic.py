@@ -19,6 +19,9 @@ FORMAT_ALIASES = {
 
 
 STATUSES = ("draft", "approved", "retired")
+# wwApi's wire status for an archived question is still `retired`; people and
+# agents say "archived". Accepted as a filter word, never sent.
+STATUS_ALIASES = {"archived": "retired"}
 WIRE_KEYS = ("format", "text", "answer", "tags", "webwork", "sub_method")
 GENERAL = "general"  # list filter word for "no method" (sub_method is null)
 # Every key an edit's `changes` may hold: the wire keys plus the short forms.
@@ -118,9 +121,37 @@ def compact_question(row: dict[str, Any]) -> dict[str, Any]:
         "status": row.get("status"),
         "tags": row.get("tags") or [],
         "sub_method": row.get("sub_method"),
+        "deletable": deletable(row),
         "text": row.get("text"),
         "correct": correct_answer(row),
     }
+
+
+def deletable(row: dict[str, Any]) -> bool:
+    """wwApi deletes only a draft that was never approved. False when the
+    server does not say (no `ever_approved`: a wwApi with no delete)."""
+    return row.get("status") == "draft" and row.get("ever_approved") is False
+
+
+def delete_refusal(row: dict[str, Any] | None, item_id: str) -> str | None:
+    """Refusal message for delete_question_draft, or None to let wwApi decide
+    (it re-checks inside the write)."""
+    if row is None:
+        return f"no such item of yours: {item_id}"
+    status = row.get("status")
+    if status == "retired":
+        return f"{item_id} is already archived; an archived question cannot be deleted."
+    if status != "draft":
+        return (
+            f"{item_id} is {status}; only a draft that was never approved can "
+            "be deleted. Use archive_question to take it out of service."
+        )
+    if row.get("ever_approved") is True:
+        return (
+            f"{item_id} was approved before, so students may have been served "
+            "it and it cannot be deleted. Use archive_question instead."
+        )
+    return None
 
 
 def filter_questions(
@@ -135,6 +166,7 @@ def filter_questions(
     """sub_method: a method name keeps the questions pinned to it; "general"
     keeps the ones with no method."""
     want_fmt = canonical_format(fmt) if fmt else None
+    status = STATUS_ALIASES.get(status, status)
     sub_method = (sub_method or "").strip()
     want_method = None if sub_method.lower() == GENERAL else sub_method
     out = []
@@ -217,6 +249,8 @@ def draft_gate(row: dict[str, Any] | None, item_id: str, live_tool: str) -> str 
             f"{item_id} is approved (live). This tool only edits drafts; "
             f"use {live_tool}, which asks the instructor to confirm."
         )
+    if status == "retired":
+        return f"{item_id} is archived; restore_question brings it back as a draft first."
     return f"{item_id} is {status}; only drafts can be edited here."
 
 
@@ -229,6 +263,11 @@ def live_gate(row: dict[str, Any] | None, item_id: str, draft_tool: str) -> str 
         return None
     if status == "draft":
         return f"{item_id} is a draft; use {draft_tool} (no confirmation needed)."
+    if status == "retired":
+        return (
+            f"{item_id} is archived; restore_question brings it back as a "
+            "draft, and it serves again once approved."
+        )
     return f"{item_id} is {status}; only approved items can be changed here."
 
 

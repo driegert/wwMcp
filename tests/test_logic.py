@@ -172,19 +172,40 @@ def test_filter_questions():
 def test_compact_question():
     c = logic.compact_question(ROWS[0])
     assert c == {"question_id": "q1", "format": "true_false", "status": "draft",
-                 "tags": ["a"], "sub_method": None, "text": "x", "correct": "False"}
+                 "tags": ["a"], "sub_method": None, "deletable": False,
+                 "text": "x", "correct": "False"}
     assert logic.compact_question({**ROWS[0], "sub_method": "two_prop"})["sub_method"] == "two_prop"
     assert logic.compact_question(ROWS[2])["correct"] is None
+
+
+def test_deletable_and_delete_refusal():
+    never = {"status": "draft", "ever_approved": False}
+    assert logic.deletable(never) and logic.delete_refusal(never, "q1") is None
+    # an older wwApi does not say: not flagged deletable, but wwApi decides
+    assert not logic.deletable({"status": "draft"})
+    assert logic.delete_refusal({"status": "draft"}, "q1") is None
+    for row in ({"status": "draft", "ever_approved": True},
+                {"status": "approved", "ever_approved": True}):
+        assert not logic.deletable(row)
+        assert "archive_question" in logic.delete_refusal(row, "q1")
+    assert "already archived" in logic.delete_refusal({"status": "retired"}, "q1")
+    assert "no such" in logic.delete_refusal(None, "q1")
+
+
+def test_filter_status_archived_alias():
+    rows = [{"question_id": "a", "status": "retired"}, {"question_id": "b", "status": "draft"}]
+    for word in ("archived", "retired"):
+        assert [r["question_id"] for r in logic.filter_questions(rows, status=word)] == ["a"]
 
 
 def test_gates():
     assert logic.draft_gate({"status": "draft"}, "q1", "live") is None
     assert "live" in logic.draft_gate({"status": "approved"}, "q1", "live")
-    assert "retired" in logic.draft_gate({"status": "retired"}, "q1", "live")
+    assert "restore_question" in logic.draft_gate({"status": "retired"}, "q1", "live")
     assert "no such" in logic.draft_gate(None, "q1", "live")
     assert logic.live_gate({"status": "approved"}, "q1", "draft_tool") is None
     assert "draft_tool" in logic.live_gate({"status": "draft"}, "q1", "draft_tool")
-    assert "retired" in logic.live_gate({"status": "retired"}, "q1", "draft_tool")
+    assert "restore_question" in logic.live_gate({"status": "retired"}, "q1", "draft_tool")
     assert "no such" in logic.live_gate(None, "q1", "draft_tool")
 
 

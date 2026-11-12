@@ -1,8 +1,9 @@
 """Smoke test: call every wwMcp tool over real stdio against a live wwApi.
 
 This is the drift catcher: when a wwApi endpoint changes shape, this fails.
-It WRITES (wwApi has no delete): each run leaves 2 question drafts and 1
-scenario draft under the smoke owner, tagged `test`. It therefore refuses to
+It WRITES: each run leaves 1 archived question (it was approved, so it cannot
+be deleted) and 1 scenario draft (scenarios have no delete) under the smoke
+owner, tagged `test`. It therefore refuses to
 run unless the bound key's label is the smoke owner (default `mcptest`).
 
     uv run python scripts/smoke.py            # skips the LLM-backed tools
@@ -27,10 +28,11 @@ TAG = "test"
 EXPECTED_TOOLS = {
     "whoami", "authoring_guide", "list_pools", "list_questions", "list_scenarios",
     "scenario_status", "preview_scenario", "save_question_drafts",
-    "save_scenario_draft", "update_question_draft", "update_scenario_draft",
+    "save_scenario_draft", "update_question_draft", "update_scenario_draft", "restore_question",
     "server_draft_questions", "server_draft_scenario",
     "approve_question", "unapprove_question", "approve_scenario",
     "unapprove_scenario", "edit_live_question", "tag_live", "untag_live",
+    "archive_question", "delete_question_draft",
 }
 
 SM_FIELDS = {
@@ -204,6 +206,41 @@ async def run(llm: bool, owner: str) -> int:
         un = await call("unapprove_question", question_id=tf_id)
         check(un.get("ok") and un.get("status") == "draft" and TAG in (un.get("tags") or []), "unapprove_question", str(un)[:300])
 
+        # --- archive, restore, delete (wwApi schema v7)
+        rows = {q["question_id"]: q for q in (await call("list_questions", tag=TAG, status="draft"))["questions"]}
+        check(rows.get(mc_id, {}).get("deletable") is True and rows.get(tf_id, {}).get("deletable") is False,
+              "list_questions marks only the never-approved draft deletable", f"{rows.get(mc_id)} / {rows.get(tf_id)}")
+        r = await call("delete_question_draft", question_id=tf_id)
+        check(not r.get("ok") and "archive_question" in r.get("error", ""),
+              "delete_question_draft refuses a draft that was approved before", str(r))
+        r = await call("delete_question_draft", question_id=mc_id)
+        check(r.get("ok") and r.get("deleted") is True, "delete_question_draft", str(r))
+        check((await call("list_questions", question_id=mc_id))["n"] == 0, "a deleted draft is gone")
+        r = await call("restore_question", question_id=tf_id)
+        check(not r.get("ok") and r.get("http_status") == 409, "restore_question refuses a question that is not archived", str(r))
+
+        a = await call("approve_question", question_id=tf_id)
+        ar = await call("archive_question", question_id=tf_id)
+        check(a.get("ok") and ar.get("ok") and ar.get("status") == "retired" and TAG in (ar.get("tags") or []),
+              "archive_question (approved; keeps its tags on the row)", str(ar)[:300])
+        arch = await call("list_questions", status="archived")
+        check(tf_id in {q["question_id"] for q in arch["questions"]}, 'list_questions status="archived"')
+        pools = await call("list_pools", kind="questions", user=owner, tag=TAG)
+        live = {q["question_id"] for q in (await call("list_questions", tag=TAG, status="approved"))["questions"]}
+        check(tf_id not in live and sum(x["n"] for x in pools.get("question_pools", [])) == len(live),
+              "an archived question has left its pool", f"{pools} / {live}")
+        r = await call("update_question_draft", question_id=tf_id, changes={"text": "x"})
+        check(not r.get("ok") and "restore_question" in r.get("error", ""), "update_question_draft refuses an archived row", str(r))
+        r = await call("tag_live", tag="test2", question_id=tf_id)
+        check(not r.get("ok") and "restore_question" in r.get("error", ""), "tag_live refuses an archived row", str(r))
+        r = await call("delete_question_draft", question_id=tf_id)
+        check(not r.get("ok"), "delete_question_draft refuses an archived row", str(r))
+        rs = await call("restore_question", question_id=tf_id)
+        check(rs.get("ok") and rs.get("status") == "draft" and TAG in (rs.get("tags") or []),
+              "restore_question (back to draft, tags kept)", str(rs)[:300])
+        ar = await call("archive_question", question_id=tf_id)
+        check(ar.get("ok") and ar.get("status") == "retired", "archive_question (draft)", str(ar)[:300])
+
         # --- scenarios
         pv = await call("preview_scenario", sub_method="single_mean", fields=SM_FIELDS)
         check(pv.get("ok") and pv.get("question_text") and len(pv.get("variants") or []) == 6,
@@ -273,7 +310,7 @@ async def run(llm: bool, owner: str) -> int:
             else:
                 print("SKIP server_draft_questions / server_draft_scenario LLM calls (pass --llm)")
 
-        print(f"\nleft behind under '{owner}': question drafts {tf_id}, {mc_id}; scenario draft {sid}")
+        print(f"\nleft behind under '{owner}': archived question {tf_id}; scenario draft {sid}")
 
     failed = [r for r in results if not r[0]]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")

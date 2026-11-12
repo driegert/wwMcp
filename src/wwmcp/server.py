@@ -2,8 +2,9 @@
 scenarios). A thin client of wwApi /v1; see PLAN.md for the design.
 
 Tiers: FREE tools read, preview, and work on drafts. CONFIRMED tools change
-what students are served; the pi guard extension prompts the instructor on
-each call, keyed on the tool names in CONFIRMED_TOOLS."""
+what students are served, or cannot be undone (delete); the pi guard extension
+prompts the instructor on each call, keyed on the tool names in
+CONFIRMED_TOOLS."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ CONFIRMED_TOOLS = (
     "approve_question", "unapprove_question",
     "approve_scenario", "unapprove_scenario",
     "edit_live_question", "tag_live", "untag_live",
+    "archive_question", "delete_question_draft",
 )
 
 INSTRUCTIONS = """\
@@ -30,11 +32,14 @@ Working rules:
 1. Call authoring_guide before writing anything; it carries the house rules.
 2. Call list_pools first and reuse an existing tag spelling exactly. A new tag
    needs the instructor's agreement in chat.
-3. Review, then save. wwApi has NO delete: a saved draft is permanent. Show
-   candidates to the instructor (scenarios as preview_scenario output, every
-   framing) and save only what they accept.
-4. approve_*, unapprove_*, edit_live_question, tag_live and untag_live change
-   what students see. Only call them when the instructor asks.
+3. Review, then save. Show candidates to the instructor (scenarios as
+   preview_scenario output, every framing) and save only what they accept. A
+   scenario can never be deleted. A question can be deleted only while it is
+   a draft that was never approved (delete_question_draft); after that it can
+   only be archived (archive_question), which restore_question undoes.
+4. approve_*, unapprove_*, edit_live_question, tag_live, untag_live and
+   archive_question change what students see, and delete_question_draft
+   cannot be undone. Only call them when the instructor asks.
 5. A failed call returns ok=false with wwApi's message and any `issues`; fix
    those and retry rather than rephrasing blindly.
 """
@@ -263,16 +268,19 @@ def list_questions(
 ) -> dict[str, Any]:
     """Your own concept questions (the key's instructor), filtered.
 
-    tag / format ("tf"|"mc") / status ("draft"|"approved"|"retired") narrow
-    the list; question_id fetches one. sub_method keeps the questions pinned
-    to that method; sub_method="general" keeps the ones with no method (each
-    row's sub_method is null when general). compact=true (default) returns
-    id, stem, correct answer, tags, method and status only; compact=false returns
-    full objects with every choice (use it before editing one)."""
+    tag / format ("tf"|"mc") / status ("draft"|"approved"|"archived") narrow
+    the list; question_id fetches one. An archived question's status reads
+    "retired" in the rows (wwApi's word for it). sub_method keeps the
+    questions pinned to that method; sub_method="general" keeps the ones with
+    no method (each row's sub_method is null when general). compact=true
+    (default) returns id, stem, correct answer, tags, method, status and
+    `deletable` (true = delete_question_draft will work; otherwise the row
+    can only be archived); compact=false returns full objects with every
+    choice (use it before editing one)."""
     if format and not logic.canonical_format(format):
         return _fail("format must be tf (true_false) or mc (multiple_choice)")
-    if status and status not in logic.STATUSES:
-        return _fail(f"status must be one of: {', '.join(logic.STATUSES)}")
+    if status and status not in logic.STATUSES and status not in logic.STATUS_ALIASES:
+        return _fail("status must be one of: draft, approved, archived")
     sub_method = sub_method.strip()
     if sub_method and sub_method.lower() != logic.GENERAL:
         # A misspelt method would read as "nothing is pinned to it" (n=0).
@@ -355,7 +363,8 @@ def save_question_drafts(questions: list[dict[str, Any]]) -> dict[str, Any]:
     """Save accepted concept questions as drafts. All or nothing: if any
     question is invalid nothing is saved and `issues` names each failing
     index (0-based) so you can fix and resend. Only save what the instructor
-    accepted: there is no delete.
+    accepted; a draft saved by mistake can go with delete_question_draft
+    while it has never been approved.
 
     Each question, short form:
       {"format": "tf", "text": "...", "is_true": true, "tags": ["tag"]}
@@ -398,6 +407,16 @@ def update_question_draft(question_id: str, changes: dict[str, Any]) -> dict[str
     return _edit_question(
         question_id, changes, expect="draft", other_tool="edit_live_question"
     )
+
+
+@mcp.tool()
+def restore_question(question_id: str) -> dict[str, Any]:
+    """Bring one of your ARCHIVED concept questions back as a draft, with the
+    tags it had when it was archived. It is not served again until the
+    instructor has it approved. Refused unless the question is archived."""
+    if (bad := _bad_id(question_id)):
+        return bad
+    return api().post(f"/v1/questions/{question_id}/restore")
 
 
 @mcp.tool()
@@ -525,6 +544,37 @@ def edit_live_question(question_id: str, changes: dict[str, Any]) -> dict[str, A
     return _edit_question(
         question_id, changes, expect="approved", other_tool="update_question_draft"
     )
+
+
+@mcp.tool()
+def archive_question(question_id: str) -> dict[str, Any]:
+    """CONFIRMED. Archive one of your concept questions (draft or approved):
+    "not for this term or class". An approved one leaves every pool at once,
+    so a pool that a WeBWorK problem draws from gets smaller. An archived
+    question cannot be edited or tagged; restore_question brings it back as a
+    draft with its tags. This is the only way to put away a question that was
+    ever approved; a draft that never was can be deleted instead."""
+    if (bad := _bad_id(question_id)):
+        return bad
+    # wwApi's verb and status are still `retire` / `retired`.
+    return api().post(f"/v1/questions/{question_id}/retire")
+
+
+@mcp.tool()
+def delete_question_draft(question_id: str) -> dict[str, Any]:
+    """CONFIRMED. Permanently delete one of your DRAFT concept questions that
+    has never been approved (list_questions shows `deletable`). There is no
+    undo and the id is not reused. Anything else (approved, archived, or a
+    draft that was approved before) is refused: use archive_question."""
+    if (bad := _bad_id(question_id)):
+        return bad
+    row, err = _question_row(question_id)
+    if err:
+        return err
+    refusal = logic.delete_refusal(row, question_id)
+    if refusal:
+        return _fail(refusal)
+    return api().delete(f"/v1/questions/{question_id}")
 
 
 def _tag_params(

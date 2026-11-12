@@ -1,6 +1,6 @@
 /**
  * wwApi Guard: instructor confirmation for the wwMcp tools that change what
- * students are served (tier 2 in wwMcp/PLAN.md).
+ * students are served, or cannot be undone (tier 2 in wwMcp/PLAN.md).
  *
  * Keyed on tool NAME only, never on arguments: wwMcp gives every live action
  * its own tool so this guard cannot fail open on a status it would have to
@@ -22,6 +22,7 @@ const CONFIRMED = new Set([
 	"approve_question", "unapprove_question",
 	"approve_scenario", "unapprove_scenario",
 	"edit_live_question", "tag_live", "untag_live",
+	"archive_question", "delete_question_draft",
 ]);
 const WWAPI_TOOL = /^mcp__wwapi[A-Za-z0-9]*(?:_[A-Za-z0-9]+)*__(.+)$/;
 
@@ -73,7 +74,7 @@ export default function (pi: ExtensionAPI) {
 		if (process.env.PI_SUBAGENT === "true" || !ctx.hasUI)
 			return {
 				block: true,
-				reason: `${tool} changes what students are served and needs the instructor's confirmation, which this process cannot ask for. Report what you would have done instead.`,
+				reason: `${tool} changes what students are served (or cannot be undone) and needs the instructor's confirmation, which this process cannot ask for. Report what you would have done instead.`,
 			};
 
 		const shown = summary(event.input);

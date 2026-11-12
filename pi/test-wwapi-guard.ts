@@ -14,6 +14,9 @@ ok("other server's tool ignored", (await run("mcp__papers__approve_question", ui
 ok("confirmed + yes passes", (await run("mcp__wwapi__approve_question", ui(true))) === undefined);
 ok("confirmed + no blocks", (await run("mcp__wwapi__approve_question", ui(false)))?.block === true);
 ok("wwapi_dev server name also guarded", (await run("mcp__wwapi_dev__tag_live", ui(false)))?.block === true);
+ok("archive is confirmed", (await run("mcp__wwapi__archive_question", ui(false)))?.block === true);
+ok("delete is confirmed", (await run("mcp__wwapi__delete_question_draft", ui(false)))?.block === true);
+ok("restore is free", (await run("mcp__wwapi__restore_question", ui(false))) === undefined);
 ok("no UI blocks without asking", (await run("mcp__wwapi__untag_live", { hasUI: false }))?.block === true);
 process.env.PI_SUBAGENT = "true";
 const n = asked.length;

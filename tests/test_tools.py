@@ -22,9 +22,13 @@ class FakeApi:
         self.sent.append(("POST", path, json))
         return {"ok": True}
 
+    def delete(self, path, **params):
+        self.sent.append(("DELETE", path, params))
+        return {"ok": True}
 
-def fake(monkeypatch, status="draft", fmt="true_false"):
-    api = FakeApi({"question_id": "q_x_0001", "status": status, "format": fmt})
+
+def fake(monkeypatch, status="draft", fmt="true_false", **row):
+    api = FakeApi({"question_id": "q_x_0001", "status": status, "format": fmt, **row})
     monkeypatch.setattr(server, "_api", api)
     return api
 
@@ -70,3 +74,29 @@ def test_revise_never_sends_a_method(monkeypatch, tmp_path):
     assert server.server_draft_questions("tf", str(src), revise_question=q, instruction="shorter")["ok"]
     (_, path, body), = api.sent
     assert path == "/v1/draft/questions" and "sub_method" not in body["question"]
+
+
+def test_archive_and_restore_keep_the_wire_verbs(monkeypatch):
+    api = fake(monkeypatch, "approved")
+    assert server.archive_question("q_x_0001")["ok"]
+    assert server.restore_question("q_x_0001")["ok"]
+    assert [(m, p) for m, p, _ in api.sent] == [
+        ("POST", "/v1/questions/q_x_0001/retire"),
+        ("POST", "/v1/questions/q_x_0001/restore"),
+    ]
+
+
+def test_delete_only_a_never_approved_draft(monkeypatch):
+    api = fake(monkeypatch, "draft", ever_approved=False)
+    assert server.delete_question_draft("q_x_0001")["ok"]
+    assert api.sent == [("DELETE", "/v1/questions/q_x_0001", {})]
+    for status, ever in (("draft", True), ("approved", True), ("retired", True)):
+        api = fake(monkeypatch, status, ever_approved=ever)
+        r = server.delete_question_draft("q_x_0001")
+        assert not r["ok"] and api.sent == []
+    assert not server.delete_question_draft("q/../x")["ok"]
+
+
+def test_lifecycle_tools_are_tiered():
+    assert {"archive_question", "delete_question_draft"} <= set(server.CONFIRMED_TOOLS)
+    assert "restore_question" not in server.CONFIRMED_TOOLS
