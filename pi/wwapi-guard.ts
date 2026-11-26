@@ -1,6 +1,6 @@
 /**
  * wwApi Guard: instructor confirmation for the wwMcp tools that change what
- * students are served, or cannot be undone (tier 2 in wwMcp/PLAN.md).
+ * students are served, or cannot be undone (tier 2 in wwMcp/docs/design.md).
  *
  * Keyed on tool NAME only, never on arguments: wwMcp gives every live action
  * its own tool so this guard cannot fail open on a status it would have to

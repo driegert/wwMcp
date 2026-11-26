@@ -1,5 +1,5 @@
 """wwMcp: MCP tools for authoring wwApi content (concept questions and base
-scenarios). A thin client of wwApi /v1; see PLAN.md for the design.
+scenarios). A thin client of wwApi /v1; see docs/design.md for the design.
 
 Tiers: FREE tools read, preview, and work on drafts. CONFIRMED tools change
 what students are served or draw, or cannot be undone (delete); the pi guard extension

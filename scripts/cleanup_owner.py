@@ -1,7 +1,8 @@
 """Remove everything one owner authored from a wwApi workspace SQLite.
 
-wwApi deletes only never-approved question drafts (archived questions and all
-scenarios stay), so test content (the `mcptest` key) is cleared here.
+wwApi deletes only never-approved drafts, questions or scenarios (anything
+that was ever approved stays, archived), so test content (the `mcptest` key)
+is cleared here.
 Dry run by default: prints what would go. --apply backs the database up next
 to itself, then deletes in one transaction.
 
