@@ -31,10 +31,9 @@ WWMCP_PROFILE=dev uv run python scripts/smoke.py          # every tool, live, ov
 WWMCP_PROFILE=dev uv run python scripts/smoke.py --llm    # also the server-draft tools
 ```
 
-The smoke test writes: each run leaves one archived question (once approved, a
-question cannot be deleted) and one scenario draft (scenarios have no delete).
-It refuses to run unless the key's label is
-the smoke owner (`mcptest`). Clear that owner from a workspace with:
+The smoke test writes: each run leaves one archived question and one archived
+scenario (once approved, neither can be deleted) and deletes its never-approved
+drafts. It refuses to run unless the key's label is the smoke owner (`mcptest`). Clear that owner from a workspace with:
 
 ```bash
 uv run python scripts/cleanup_owner.py --db ../wwApi/workspace/workspace.sqlite3 --owner mcptest          # dry run

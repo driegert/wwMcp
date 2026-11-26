@@ -3,6 +3,7 @@ wwApi). Pure functions, unit-tested in tests/test_logic.py."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -216,7 +217,7 @@ def filter_scenarios(
             continue
         if sub_method and r.get("sub_method") != sub_method:
             continue
-        if status and r.get("status") != status:
+        if status and r.get("status") != STATUS_ALIASES.get(status, status):
             continue
         out.append(r)
     return out
@@ -226,6 +227,7 @@ def scenario_view(row: dict[str, Any], include_fields: bool) -> dict[str, Any]:
     """wwApi ships a scenario's authored fields as a JSON string (`fields_json`).
     Return the row with a parsed `fields` object, or with no fields at all."""
     out = {k: v for k, v in row.items() if k not in ("fields_json", "fields")}
+    out["deletable"] = deletable(row)
     if include_fields:
         raw = row.get("fields", row.get("fields_json"))
         if isinstance(raw, str):
@@ -293,30 +295,114 @@ def read_source(path: str) -> tuple[str | None, str | None]:
     return text, None
 
 
-_PREVIEW_STATS = (
-    "null_value", "direction", "comparison_phrase", "alpha",
-    "sample_size_n", "sample_mean", "sample_sd",
+# --------------------------------------------------------------------------
+# Scenario authoring: field kinds, framings, previews
+
+# The one list of field kinds, for guidance only. A kind wwApi emits that is
+# not here makes authoring_guide refuse that method until wwMcp is updated.
+KIND_HELP = {
+    "text": "a JSON string (min/max = characters)",
+    "textarea": "a JSON string (min/max = characters)",
+    "tags": "a flat JSON array of lowercase keywords",
+    "select": "one of the field's `options`, as a string",
+    "int": "a JSON integer between min and max",
+    "range": (
+        "a flat pair [low, high] of numbers; integer:true means whole numbers. "
+        "optional:true: leave the key out (or null) when unused"
+    ),
+    "prop_range": "a flat pair [low, high] of proportions between 0 and 1, two decimals at most",
+    "labels": (
+        "a flat, ordered JSON array of strings (min_items..max_items, item_max "
+        "chars each); one list, never numbered keys"
+    ),
+    "choices": "a flat JSON array of strings (item_max chars each)",
+}
+
+FLAT_RULE = (
+    'Ranges and lists are flat JSON arrays ([8, 16], ["A", "B", "C"]). A nested '
+    "or keyed value is refused by wwApi, not flattened."
 )
 
+# A spec-driven preview can hold wwApi's one preview slot for up to 20 s, so
+# the resends span about that long.
+PREVIEW_BUSY_RETRIES = 4  # resends after the first 429
+PREVIEW_BUSY_WAIT = 2.0  # seconds before each
 
-def trim_preview(resp: dict[str, Any]) -> dict[str, Any]:
-    """Keep what a reviewer reads: the rendered text in every framing, the
-    part prompts, and a few of the drawn numbers. Drops data and solution."""
+_DRAWN_STR_MAX = 80
+
+
+def unknown_kinds(spec: dict[str, Any]) -> list[dict[str, str]]:
+    """Fields whose kind this wwMcp has no help for, in spec order."""
+    return [
+        {"id": f.get("id"), "kind": f.get("kind")}
+        for f in spec.get("fields") or []
+        if isinstance(f, dict) and f.get("kind") not in KIND_HELP
+    ]
+
+
+def preview_framing(spec: dict[str, Any]) -> str:
+    """The method's preview framing, "focus" or "single". A wwApi older than v0.5 sends no `framing` and has
+    only focus methods. Anything else is a framing this code cannot render."""
+    value = spec.get("framing")
+    if value is None:
+        return "focus"
+    if value in ("focus", "single"):
+        return value
+    raise ValueError(
+        f"wwApi reports framing {value!r} for {spec.get('sub_method')}, which this "
+        "wwMcp does not know; update wwMcp"
+    )
+
+
+def framing_note(framing: str, bodies: list[str] | None) -> str:
+    names = f" ({', '.join(bodies)})" if bodies else ""
+    if framing == "single":
+        return (
+            f"One body{names}: every student sees this one text; "
+            "there are no framings or variants."
+        )
+    return (
+        f"Two bodies{names}: a student sees ONE of six framings "
+        "(null/alternative focus x three directions); each must read correctly alone."
+    )
+
+
+def _drawn_value(v: Any) -> bool:
+    if isinstance(v, (bool, int, float)):
+        return True
+    return isinstance(v, str) and len(v) <= _DRAWN_STR_MAX
+
+
+def _part(p: dict[str, Any]) -> dict[str, Any]:
+    """A part's id and prompt, plus its answer choices when it has them
+    (wwUtils puts rendered choices at `answer.choices`, each {text, correct}
+    or, for a keyed part, {text, value} with `answer.choice_key`)."""
+    out = {"id": p.get("id"), "text": p.get("text")}
+    answer = p.get("answer")
+    if isinstance(answer, dict) and isinstance(answer.get("choices"), list):
+        out["choices"] = answer["choices"]
+        if answer.get("choice_key") is not None:
+            out["choice_key"] = answer["choice_key"]
+    return out
+
+
+def trim_preview(resp: dict[str, Any], framing: str) -> dict[str, Any]:
+    """Keep what a reviewer reads: the rendered text, the part prompts and
+    their answer choices, the framings (focus methods only) and every scalar
+    drawn value. Drops data and solution. No list of value names: whatever
+    wwApi substitutes is shown."""
     payload = resp.get("payload") or {}
     subs = payload.get("substitutions") or {}
     out: dict[str, Any] = {
         "ok": True,
         "preview_seed": resp.get("preview_seed"),
+        "framing": framing,
         "title": (payload.get("template") or {}).get("title"),
         "question_text": payload.get("question_text"),
-        "parts": [
-            {"id": p.get("id"), "text": p.get("text")}
-            for p in payload.get("questions") or []
-        ],
-        "drawn": {k: subs[k] for k in subs if k in _PREVIEW_STATS or k.startswith(
-            ("n1", "n2", "mean", "sd", "sample_", "p_hat", "x1", "x2"))},
+        "parts": [_part(p) for p in payload.get("questions") or [] if isinstance(p, dict)],
+        "drawn": {k: v for k, v in subs.items() if _drawn_value(v)},
     }
-    if resp.get("variants") is not None:
+    if framing == "focus" and resp.get("variants") is not None:
         out["variants"] = [
             {
                 "focus": v.get("focus"),
@@ -326,3 +412,195 @@ def trim_preview(resp: dict[str, Any]) -> dict[str, Any]:
             for v in resp["variants"]
         ]
     return out
+
+
+_PREVIEW_ADVICE = {
+    "preview_hard_to_satisfy": (True, (
+        "No random draw met these ranges within wwApi's retry budget. Show the "
+        "instructor wwApi's message and change a range as it suggests, then "
+        "preview again. Do not resend the same fields."
+    )),
+    "preview_timeout": (True, (
+        "The preview took too long and was stopped. Show the instructor; narrow "
+        "the ranges, then preview again. Do not resend the same fields."
+    )),
+    "preview_busy": (False, (
+        "Another preview is running on wwApi (one at a time, server-wide). wwMcp "
+        f"waited and resent {PREVIEW_BUSY_RETRIES} times; try again in a little while."
+    )),
+}
+
+
+def preview_failure(resp: dict[str, Any]) -> dict[str, Any]:
+    """A failed preview, with advice for the codes that need more than
+    "fix the issues". for_instructor=true: show it, do not just retry."""
+    hit = _PREVIEW_ADVICE.get(resp.get("code"))
+    if hit is None:
+        return resp
+    for_instructor, advice = hit
+    return {**resp, "for_instructor": for_instructor, "advice": advice}
+
+
+# --------------------------------------------------------------------------
+# Scenario lifecycle gates (wwApi re-checks each one inside the write)
+
+
+def scenario_delete_refusal(row: dict[str, Any] | None, scenario_id: str) -> str | None:
+    """Refusal message for delete_scenario_draft, or None to let wwApi decide."""
+    sid = scenario_id
+    if row is None:
+        return f"no such scenario of yours: {sid}"
+    status = row.get("status")
+    if status == "retired":
+        return f"{sid} is archived; an archived scenario cannot be deleted."
+    if status != "draft":
+        return (
+            f"{sid} is {status}; only a draft that was never approved can be "
+            "deleted. Use archive_scenario to take it out of service."
+        )
+    if row.get("ever_approved") is True:
+        return (
+            f"{sid} was approved before, so students may have been served it "
+            "and it cannot be deleted. Use archive_scenario instead."
+        )
+    return None
+
+
+def scenario_tag_refusal(row: dict[str, Any] | None, scenario_id: str) -> str | None:
+    """Refusal for tagging one of your own scenarios. None for a row that is
+    not yours (a bank scenario) or an approved one."""
+    sid = scenario_id
+    if row is None:
+        return None
+    status = row.get("status")
+    if status == "approved":
+        return None
+    if status == "retired":
+        return (
+            f"{sid} is archived; restore_scenario brings it back as a draft, and "
+            "it can be tagged once it is approved again."
+        )
+    return (
+        f"{sid} is {status}; a scenario is in pools only while approved. "
+        "Approve it first (approve_scenario), then tag it."
+    )
+
+
+# --------------------------------------------------------------------------
+# Saved-problem impact (POST /v1/problems/impact)
+
+# wwApi always sends these three as JSON arrays ([] when empty); anything else
+# means the check cannot be read, which counts as a failed check.
+IMPACT_LISTS = ("problems", "not_assessed", "other_instructors")
+
+
+def impact_malformed(resp: dict[str, Any]) -> str | None:
+    """Why an ok impact reply cannot be read, or None when it can."""
+    bad = [k for k in IMPACT_LISTS if not isinstance(resp.get(k), list)]
+    if bad:
+        return f"wwApi's impact reply has no list for {', '.join(bad)}"
+    return None
+
+
+def impact_summary(resp: dict[str, Any]) -> dict[str, Any]:
+    """Split wwApi's impact reply into what blocks a removal and what rides
+    along. Blocking: an own problem left short, an own problem wwApi could not
+    assess, or any other instructor's problem affected (wwApi gives only counts
+    for those, so wwMcp cannot tell)."""
+    short, affected = [], []
+    for p in resp.get("problems") or []:
+        if not isinstance(p, dict):
+            continue
+        item = {k: p.get(k) for k in ("problem_id", "name", "message")}
+        (short if p.get("short") else affected).append(item)
+    not_assessed = [
+        {"problem_id": p.get("problem_id"), "name": p.get("name")}
+        for p in resp.get("not_assessed") or [] if isinstance(p, dict)
+    ]
+    others = [
+        {"owner": o.get("owner"), "count": o.get("count")}
+        for o in resp.get("other_instructors") or [] if isinstance(o, dict)
+    ]
+    return {
+        "blocking": bool(short) or bool(not_assessed) or bool(others),
+        "short": short,
+        "affected": affected,
+        "not_assessed": not_assessed,
+        "other_instructors": others,
+    }
+
+
+_TOKEN_KEYS = ("short", "not_assessed", "other_instructors")
+
+
+def impact_token(tool: str, ids: list[str], summary: dict[str, Any] | None) -> str:
+    """A short digest of what a refusal showed: the tool, its target id(s), and
+    the blocking findings (or "unknown" when the check failed). Stateless: the
+    same findings give the same token, changed findings a different one."""
+    if summary is None:
+        findings: Any = "unknown"
+    else:
+        findings = {
+            k: sorted((summary.get(k) or []), key=lambda x: json.dumps(x, sort_keys=True))
+            for k in _TOKEN_KEYS
+        }
+    blob = json.dumps(
+        {"tool": tool, "ids": list(ids), "findings": findings},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    )
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:10]
+
+
+TOKEN_MISMATCH = (
+    "The confirm_short value given does not match this check: the findings "
+    "changed since the refusal it came from, or it was not a token a refusal "
+    "returned."
+)
+
+
+def _ending(tool: str, token: str, note: str) -> str:
+    return (
+        (f"{note} " if note else "")
+        + f"Show this to the instructor; if they still want it, call {tool} "
+        f'again with confirm_short="{token}".'
+    )
+
+
+def impact_refusal(
+    summary: dict[str, Any], tool: str, token: str, note: str = "",
+) -> str:
+    """The refusal a blocking impact gives, naming every finding. `note` is an
+    extra sentence (a confirm_short that did not match)."""
+    short = summary.get("short") or []
+    not_assessed = summary.get("not_assessed") or []
+    others = summary.get("other_instructors") or []
+    if short:
+        lead = f"{tool} was not run: it would leave saved problems short. "
+    elif others:
+        lead = (
+            f"{tool} was not run: it takes content out of pools that other "
+            "instructors' saved problems use (wwApi reports counts only, so they "
+            "may be left short). "
+        )
+    else:
+        lead = (
+            f"{tool} was not run: it takes content out of pools that saved "
+            "problems use, and wwApi could not assess whether they would be left "
+            "short. "
+        )
+    clauses = [f"{p.get('name')} ({p.get('problem_id')}): {p.get('message')}" for p in short]
+    clauses += [
+        f"{p.get('name')} ({p.get('problem_id')}): wwApi could not assess it"
+        for p in not_assessed
+    ]
+    clauses += [f"{o.get('count')} saved problem(s) of {o.get('owner')}" for o in others]
+    body = "; ".join(clauses)
+    return lead + (f"{body}. " if body else "") + _ending(tool, token, note)
+
+
+def impact_unknown_refusal(tool: str, error: Any, token: str, note: str = "") -> str:
+    """The refusal when the impact check failed or could not be read."""
+    return (
+        f"{tool} was not run: wwMcp could not check which saved problems this "
+        f"affects ({error}), so the impact is unknown. " + _ending(tool, token, note)
+    )

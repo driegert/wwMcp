@@ -211,7 +211,8 @@ def test_gates():
 
 def test_scenario_view():
     row = {"scenario_id": "sm_x_01", "status": "draft", "fields_json": '{"title": "T"}'}
-    assert logic.scenario_view(row, False) == {"scenario_id": "sm_x_01", "status": "draft"}
+    assert logic.scenario_view(row, False) == {"scenario_id": "sm_x_01", "status": "draft",
+                                               "deletable": False}
     assert logic.scenario_view(row, True)["fields"] == {"title": "T"}
     assert "fields_json" not in logic.scenario_view(row, True)
     assert logic.scenario_view({"fields_json": "not json"}, True)["fields"] is None
@@ -234,7 +235,7 @@ def test_read_source(tmp_path):
     assert "UTF-8" in logic.read_source(str(binary))[1]
 
 
-def test_trim_preview():
+def test_trim_preview_focus():
     resp = {
         "preview_seed": 3,
         "payload": {
@@ -245,9 +246,205 @@ def test_trim_preview():
         },
         "variants": [{"focus": "null", "direction": "less", "question_text": "V", "extra": 1}],
     }
-    out = logic.trim_preview(resp)
+    out = logic.trim_preview(resp, "focus")
     assert out["title"] == "T" and out["question_text"] == "Q" and out["preview_seed"] == 3
+    assert out["framing"] == "focus"
     assert out["parts"] == [{"id": "hypotheses", "text": "State..."}]
-    assert out["drawn"] == {"null_value": 16, "sample_mean": 15.3}
+    assert out["drawn"] == {"null_value": 16, "p_value": 0.01, "sample_mean": 15.3}
     assert out["variants"] == [{"focus": "null", "direction": "less", "question_text": "V"}]
     assert "solution" not in out and "data" not in out
+
+
+def test_trim_preview_single_keeps_every_scalar():
+    subs = {
+        "n1": 8, "n3": 12, "f_statistic": 4.2, "df_between": 3, "df_within": 40,
+        "group2_label": "Bent-shaft", "statistical_decision": "reject",
+        "values": [1, 2], "conclusion_correct": True, "long": "x" * 81,
+        "nested": {"a": 1},
+    }
+    resp = {"payload": {"substitutions": subs},
+            "variants": [{"focus": "null", "direction": "less", "question_text": "V"}]}
+    out = logic.trim_preview(resp, "single")
+    assert out["drawn"] == {"n1": 8, "n3": 12, "f_statistic": 4.2, "df_between": 3,
+                            "df_within": 40, "group2_label": "Bent-shaft",
+                            "statistical_decision": "reject", "conclusion_correct": True}
+    assert out["framing"] == "single" and "variants" not in out
+    assert "variants" not in logic.trim_preview({"payload": {}}, "focus")
+
+
+def test_trim_preview_parts_keep_choices():
+    plain = [{"text": "Reject the null hypothesis", "correct": True},
+             {"text": "Accept the null hypothesis", "correct": False}]
+    keyed = [{"text": "The means differ.", "value": "reject"},
+             {"text": "No evidence.", "value": "fail to reject"}]
+    resp = {"payload": {"questions": [
+        {"id": "decision", "text": "Decision?", "type": "decision_making",
+         "answer": {"format": "multiple_choice", "randomize_choices": True, "choices": plain}},
+        {"id": "conclusion", "text": "Conclusion?",
+         "answer": {"format": "multiple_choice", "choice_key": "statistical_decision",
+                    "choices": keyed}},
+        {"id": "f_statistic", "text": "F?", "answer": {"format": "numeric", "key": "f_statistic"}},
+        {"id": "bare", "text": "no answer"},
+    ]}}
+    parts = logic.trim_preview(resp, "single")["parts"]
+    assert parts == [
+        {"id": "decision", "text": "Decision?", "choices": plain},
+        {"id": "conclusion", "text": "Conclusion?", "choices": keyed,
+         "choice_key": "statistical_decision"},
+        {"id": "f_statistic", "text": "F?"},
+        {"id": "bare", "text": "no answer"},
+    ]
+
+
+def test_preview_busy_budget():
+    # a spec-driven preview holds the slot up to 20 s server-side
+    assert logic.PREVIEW_BUSY_RETRIES == 4 and logic.PREVIEW_BUSY_WAIT == 2.0
+
+
+def test_kind_help_and_unknown_kinds():
+    assert set(logic.KIND_HELP) == {"text", "textarea", "tags", "select", "int", "range",
+                                    "prop_range", "labels", "choices"}
+    spec = {"fields": [{"id": "a", "kind": "text"}, {"id": "b", "kind": "labelled_props"},
+                       {"id": "c", "kind": "prop_range"}, {"id": "d", "kind": "matrix"}]}
+    assert logic.unknown_kinds(spec) == [{"id": "b", "kind": "labelled_props"},
+                                         {"id": "d", "kind": "matrix"}]
+    assert logic.unknown_kinds({"fields": [{"id": "a", "kind": "labels"}]}) == []
+    assert logic.unknown_kinds({}) == []
+    assert "flat" in logic.FLAT_RULE
+
+
+def test_preview_framing():
+    assert logic.preview_framing({}) == "focus"  # older wwApi: focus only
+    assert logic.preview_framing({"framing": "focus"}) == "focus"
+    assert logic.preview_framing({"framing": "single"}) == "single"
+    with pytest.raises(ValueError, match="'grid' for two_way.*update wwMcp"):
+        logic.preview_framing({"framing": "grid", "sub_method": "two_way"})
+
+
+def test_framing_note():
+    f = logic.framing_note("focus", ["body_null", "body_alt"])
+    assert f.startswith("Two bodies (body_null, body_alt): ") and "six framings" in f
+    s = logic.framing_note("single", ["body"])
+    assert s.startswith("One body (body): ") and "no framings" in s
+    assert logic.framing_note("single", []).startswith("One body: ")
+    assert logic.framing_note("focus", None).startswith("Two bodies: ")
+
+
+def test_preview_failure():
+    hard = {"ok": False, "http_status": 422, "code": "preview_hard_to_satisfy", "error": "widen"}
+    out = logic.preview_failure(hard)
+    assert out["for_instructor"] is True and "Do not resend" in out["advice"]
+    assert "effect size" not in out["advice"] and out["error"] == "widen"
+    assert "for_instructor" not in hard  # the input is not changed
+    t = logic.preview_failure({"ok": False, "code": "preview_timeout"})
+    assert t["for_instructor"] is True and "fewer groups" not in t["advice"]
+    b = logic.preview_failure({"ok": False, "code": "preview_busy"})
+    assert b["for_instructor"] is False and str(logic.PREVIEW_BUSY_RETRIES) in b["advice"]
+    for other in ({"ok": False, "issues": []}, {"ok": False, "code": "x"}):
+        assert logic.preview_failure(other) == other
+
+
+def test_scenario_delete_refusal():
+    assert logic.scenario_delete_refusal({"status": "draft", "ever_approved": False}, "s1") is None
+    assert logic.scenario_delete_refusal({"status": "draft"}, "s1") is None  # wwApi decides
+    assert "no such scenario" in logic.scenario_delete_refusal(None, "s1")
+    assert "is archived" in logic.scenario_delete_refusal({"status": "retired"}, "s1")
+    for row in ({"status": "approved"}, {"status": "draft", "ever_approved": True}):
+        assert "archive_scenario" in logic.scenario_delete_refusal(row, "s1")
+
+
+def test_scenario_tag_refusal():
+    assert logic.scenario_tag_refusal(None, "s1") is None
+    assert logic.scenario_tag_refusal({"status": "approved"}, "s1") is None
+    assert "restore_scenario" in logic.scenario_tag_refusal({"status": "retired"}, "s1")
+    for status in ("draft", "generating", "failed"):
+        r = logic.scenario_tag_refusal({"status": status}, "s1")
+        assert f"is {status}" in r and "approve_scenario" in r
+
+
+IMPACT = {
+    "problems": [
+        {"problem_id": "p1", "name": "HW1", "kind": "x", "pool": {}, "before": {}, "after": {},
+         "short": True, "message": "needs 5, has 4"},
+        {"problem_id": "p2", "name": "HW2", "short": False, "message": "10 left"},
+    ],
+    "not_assessed": [{"problem_id": "p3", "name": "HW3"}],
+    "other_instructors": [{"owner": "tim", "count": 2}],
+}
+
+
+def test_impact_summary():
+    s = logic.impact_summary(IMPACT)
+    assert s["blocking"] is True
+    assert s["short"] == [{"problem_id": "p1", "name": "HW1", "message": "needs 5, has 4"}]
+    assert s["affected"] == [{"problem_id": "p2", "name": "HW2", "message": "10 left"}]
+    assert s["not_assessed"] == [{"problem_id": "p3", "name": "HW3"}]
+    assert s["other_instructors"] == [{"owner": "tim", "count": 2}]
+    # not_assessed alone blocks; non-short problems alone do not
+    assert logic.impact_summary({"not_assessed": IMPACT["not_assessed"]})["blocking"]
+    assert not logic.impact_summary({"problems": IMPACT["problems"][1:]})["blocking"]
+    assert logic.impact_summary({"other_instructors": [{"owner": "tim", "count": 1}]})["blocking"]
+    empty = logic.impact_summary({})
+    assert not empty["blocking"] and empty["short"] == [] and empty["other_instructors"] == []
+
+
+def test_impact_refusal():
+    end = 'call archive_question again with confirm_short="abc1234567".'
+    r = logic.impact_refusal(logic.impact_summary(IMPACT), "archive_question", "abc1234567")
+    assert r.startswith("archive_question was not run: it would leave saved problems short. ")
+    assert ("HW1 (p1): needs 5, has 4; HW3 (p3): wwApi could not assess it; "
+            "2 saved problem(s) of tim. ") in r
+    assert r.endswith("Show this to the instructor; if they still want it, " + end)
+    o = logic.impact_refusal(
+        logic.impact_summary({"other_instructors": [{"owner": "tim", "count": 2}]}), "x", "t")
+    assert o.startswith("x was not run: it takes content out of pools that other instructors'")
+    assert "2 saved problem(s) of tim" in o
+    n = logic.impact_refusal(logic.impact_summary({"not_assessed": IMPACT["not_assessed"]}),
+                             "x", "t")
+    assert n.startswith("x was not run: it takes content out of pools that saved problems use, "
+                        "and wwApi could not assess")
+    assert "HW3 (p3): wwApi could not assess it. Show this" in n
+    m = logic.impact_refusal(logic.impact_summary(IMPACT), "x", "t", logic.TOKEN_MISMATCH)
+    assert (logic.TOKEN_MISMATCH + " Show this") in m and m.endswith('confirm_short="t".')
+    u = logic.impact_unknown_refusal("x", "boom", "t")
+    assert "(boom)" in u and "impact is unknown" in u and u.endswith('confirm_short="t".')
+
+
+def test_impact_malformed():
+    assert logic.impact_malformed(
+        {"problems": [], "not_assessed": [], "other_instructors": []}) is None
+    assert "problems, not_assessed, other_instructors" in logic.impact_malformed({})
+    assert "not_assessed" in logic.impact_malformed(
+        {"problems": [], "not_assessed": {}, "other_instructors": []})
+
+
+def test_impact_token():
+    s = logic.impact_summary(IMPACT)
+    t = logic.impact_token("archive_question", ["q1"], s)
+    assert len(t) == 10 and all(c in "0123456789abcdef" for c in t)
+    assert t == logic.impact_token("archive_question", ["q1"], logic.impact_summary(IMPACT))
+    assert t != logic.impact_token("unapprove_question", ["q1"], s)
+    assert t != logic.impact_token("archive_question", ["q2"], s)
+    # affected (non-short) problems are not part of what the token binds
+    fewer = logic.impact_summary({**IMPACT, "problems": IMPACT["problems"][:1]})
+    assert t == logic.impact_token("archive_question", ["q1"], fewer)
+    changed = logic.impact_summary({**IMPACT, "other_instructors": [{"owner": "tim", "count": 3}]})
+    assert t != logic.impact_token("archive_question", ["q1"], changed)
+    unknown = logic.impact_token("archive_question", ["q1"], None)
+    assert unknown != t and unknown == logic.impact_token("archive_question", ["q1"], None)
+
+
+def test_filter_scenarios_archived_alias():
+    rows = [{"scenario_id": "a", "status": "retired"}, {"scenario_id": "b", "status": "draft"}]
+    for word in ("archived", "retired"):
+        assert [r["scenario_id"] for r in logic.filter_scenarios(rows, status=word)] == ["a"]
+
+
+def test_scenario_view_deletable():
+    assert logic.scenario_view({"status": "draft", "ever_approved": False}, False)["deletable"]
+    assert not logic.scenario_view({"status": "draft", "ever_approved": True}, False)["deletable"]
+    assert not logic.scenario_view({"status": "draft"}, False)["deletable"]
+
+
+def test_valid_id_owa():
+    assert logic.valid_id("owa_mcptest_01")

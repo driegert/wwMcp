@@ -41,11 +41,12 @@ server, never copied here.
 
 ## Tiers
 
-1. **Free:** read, guide, preview, save and edit drafts, server-draft.
+1. **Free:** read, guide, preview, save and edit drafts, server-draft,
+   restoring an archived question or scenario.
 2. **Confirmed** (pi extension prompts; fails closed with no UI): approve,
-   unapprove, live question edits, live tagging, archiving a question, and
-   deleting a question draft (no student impact, but no undo).
-3. **Not exposed:** scenario retire (terminal).
+   unapprove, live question edits, live tagging, archiving a question or
+   scenario, deleting a question or scenario draft (no student impact, but no
+   undo), and growing a scenario (changes what unfrozen seeds draw).
 
 ## Tools (phase 1)
 
@@ -57,12 +58,13 @@ server, never copied here.
 | free | `list_questions` | `GET /v1/questions` (tag/format/status filters, compact mode) |
 | free | `list_scenarios` | `GET /v1/scenarios` (method/status filters) |
 | free | `scenario_status` | `GET /v1/scenarios/status` |
-| free | `preview_scenario` | `POST /v1/draft/preview` (variants on) |
+| free | `preview_scenario` | `POST /v1/draft/preview` (variants for focus methods only) |
 | free | `save_question_drafts` | `POST /v1/questions` (batch, all-or-nothing) |
 | free | `save_scenario_draft` | `POST /v1/scenarios` |
 | free | `update_question_draft` | `PATCH /v1/questions/<id>`, drafts only |
 | free | `update_scenario_draft` | `PATCH /v1/scenarios` (server: draft/failed only) |
 | free | `restore_question` | `POST /v1/questions/<id>/restore` (archived -> draft) |
+| free | `restore_scenario` | `POST /v1/scenarios/<id>/restore` (archived -> draft; pools return on approve) |
 | free | `server_draft_questions` | `POST /v1/draft/questions`; reads the source file itself |
 | free | `server_draft_scenario` | `POST /v1/draft/chat` |
 | confirmed | `approve_question`, `unapprove_question` | question approve routes |
@@ -71,6 +73,9 @@ server, never copied here.
 | confirmed | `tag_live`, `untag_live` | `POST` / `DELETE /v1/tags` |
 | confirmed | `archive_question` | `POST /v1/questions/<id>/retire` (draft or approved) |
 | confirmed | `delete_question_draft` | `DELETE /v1/questions/<id>` (never-approved drafts only) |
+| confirmed | `archive_scenario` | `POST /v1/scenarios/retire` (not while generating) |
+| confirmed | `delete_scenario_draft` | `DELETE /v1/scenarios/<id>` (never-approved drafts only) |
+| confirmed | `grow_scenario` | `POST /v1/scenarios/<id>/grow` (approved; `total` seeds, background) |
 
 Tier 2 tools have their own names so the pi guard matches on tool name alone.
 The draft/live split on questions is enforced by wwApi, not only here: both
@@ -99,16 +104,46 @@ the row first for a clear message and wwApi re-checks inside the write.
 Editing or tagging an archived row is refused here with a pointer to
 `restore_question`.
 
+**Scenario lifecycle, growth, one-way ANOVA** (added 2026-11-18, wwApi
+v0.2-v0.5). Scenarios get the question verbs: `archive_scenario`,
+`restore_scenario` (back as a draft; its parked pools return on approve) and
+`delete_scenario_draft` (never-approved drafts; checked here first, re-checked
+by wwApi). `grow_scenario` raises `bank_seeds` to a new total in the
+background (poll `scenario_status`); confirmed because students on unfrozen
+seeds draw new numbers. `tag_live` refuses an own scenario that is not
+approved. Saved problems: the four tools that take content out of pools
+(`archive_question`, `unapprove_question`, `unapprove_scenario`,
+`archive_scenario`) first ask `POST /v1/problems/impact` and refuse when a
+saved problem would go short, wwApi could not assess one, or other
+instructors' problems use the pool, or when the check fails or its reply
+cannot be read. The refusal carries `confirm_token`, the first 10 hex of a
+sha256 over the tool, the target id and the blocking findings (or "unknown").
+The agent shows the refusal to the instructor and resends with
+`confirm_short="<token>"`, which the guard puts at the top of the prompt; the
+write goes ahead only if that token matches a fresh check, so it cannot be set
+before a refusal was returned and does not cover findings that changed. This
+is still a convention held by the agent rules and the pi prompt, not a server
+control: the check and the write are two calls. `untag_live` is exempt (the impact route
+only models removal from every pool). One-way ANOVA is the first
+single-framing method: one `body`, no variants, so `authoring_guide` reports
+`framing`/`bodies` and `preview_scenario` sends `variants` only for focus
+methods. Field kinds are not listed here beyond `logic.KIND_HELP` (guidance);
+an unknown kind makes `authoring_guide` fail for that method until wwMcp is
+updated.
+
 There is no `edit_live_scenario`: wwApi only edits draft/failed scenarios, so a
 scenario fix is unapprove -> edit -> approve (seed block is stable across that).
 
 ## Working rules for the orchestrator
 
-- **Review, then save.** A scenario cannot be deleted, and a question only
-  while it is a never-approved draft, so a saved reject is clutter or a
-  confirm prompt. Candidates stay in chat (or a local `.md` for big
-  batches) until Dave accepts them. Scenarios are shown as rendered previews,
-  both framings.
+- **Review, then save.** A question or scenario can be deleted only while it
+  is a never-approved draft, so a saved reject is clutter or a confirm
+  prompt. Candidates stay in chat (or a local `.md` for big batches) until
+  Dave accepts them. Scenarios are shown as rendered previews: every framing
+  for a focus method, the one text for a single-framing method.
+- **Saved-problem shortfall.** `confirm_short` is the refusal's
+  `confirm_token`, sent only after the instructor has seen that refusal's
+  findings (or been told the impact is unknown).
 - **Read before drafting.** `list_pools` first; reuse an existing tag spelling.
   A new tag needs Dave's confirmation in chat. Before drafting into an existing
   tag, check the pool for repeats.
@@ -127,13 +162,44 @@ scenario fix is unapprove -> edit -> approve (seed block is stable across that).
 - Dave's live pi sessions against dev.
 - `pi/test-wwapi-guard.ts` drives the guard with a fake pi API (no model).
 - Cleanup: `scripts/cleanup_owner.py` removes one owner's rows from a
-  workspace SQLite. Dave runs it. The smoke test deletes its own
-  never-approved draft and archives the other.
+  workspace SQLite. Dave runs it. The smoke test deletes its never-approved
+  drafts and leaves one archived question and one archived scenario.
+
+## Check first next session
+
+Left over from the math-notation render test (2026-11-11). None needs a
+wwMcp change. The test problem, on the WeBWorK dev server (six approved
+questions, owner `mcptest`, tag `mathtest`, `q_mcptest_0030`-`0035`):
+
+```perl
+DOCUMENT();
+loadMacros("PGstandard.pl", "wwapi.pl");
+wwapi_problem("single_mean", kind => "state_hypotheses,tf,mc",
+              tf => 4, mc => 2,
+              concept_user => "mcptest", concept_tag => "mathtest");
+ENDDOCUMENT();
+```
+
+- **Unicode fix not confirmed.** `wwapi.pl` 2026-11-11d should fix garbled
+  non-ASCII text. Re-run the problem: the stems labelled `math test 2` and
+  `math test 6` (and test 6's choices) should show real symbols (μ, α, √),
+  not `Î¼`, `Î±`, `â`.
+- **Hardcopy never checked.** The PDF view takes a different escape path
+  (`_wwapi_tex_escape`); look at tests 1, 3, 4 and 5 (the LaTeX ones) there.
+- **`q_dave_0064`** (approved, tag `ch7`, on dev) still reads
+  `H0: mu = 50 against Ha: mu != 50`. It should use `\(H_0: \mu = 50\)` and
+  `\(H_A: \mu \neq 50\)`. Owned by `dave`, so the `mcptest` key cannot edit
+  it: fix it on the Concept questions page or with a `dave` profile.
 
 ## Later phases
 
 - Practice-question scaffolds (draft via server, save onto the scenario,
-  review gate, per-kind preview).
+  review gate, per-kind preview): `/v1/draft/scaffolds`, 409
+  `scaffolds_need_review`, mark reviewed.
+- Pool routes (`/v1/pools*`, `/v1/scenarios/<id>/pools`), saved-problems CRUD
+  (`/v1/problems*`) and `/v1/library`.
+- wwApi v0.5.x kinds (`labelled_props`, per-method `select`, generated
+  hypotheses, two-way ANOVA preview plot): one `KIND_HELP` entry per new kind.
 - RPC librarian: a long-lived `pi --mode rpc` pool reader behind an
   `ask_librarian` tool, once pools or sessions outgrow the one-shot check.
 - In-session activation (hidden server + a menu toggle) if `mcp-menu` returns.

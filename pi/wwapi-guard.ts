@@ -23,6 +23,7 @@ const CONFIRMED = new Set([
 	"approve_scenario", "unapprove_scenario",
 	"edit_live_question", "tag_live", "untag_live",
 	"archive_question", "delete_question_draft",
+	"archive_scenario", "delete_scenario_draft", "grow_scenario",
 ]);
 const WWAPI_TOOL = /^mcp__wwapi[A-Za-z0-9]*(?:_[A-Za-z0-9]+)*__(.+)$/;
 
@@ -43,10 +44,11 @@ export function target(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 // The instructor must see everything they approve: nothing is ever truncated.
-// What decides correctness and placement comes first (ids, tag, the answer),
+// What decides correctness and placement comes first (ids, confirm_short:
+// the token a saved-problem refusal returned, total, tag, the answer),
 // the long text last. An input too big to show whole is refused, not clipped.
 const MAX_SHOWN = 8000; // a 2000-char stem + five 500-char choices fits well inside
-const FIRST = ["question_id", "scenario_id", "tag", "sub_method", "method_type"];
+const FIRST = ["question_id", "scenario_id", "confirm_short", "total", "tag", "sub_method", "method_type"];
 const ANSWER = ["is_true", "choices", "answer", "webwork", "tags", "format"];
 
 function ordered(obj: Record<string, unknown>): Record<string, unknown> {

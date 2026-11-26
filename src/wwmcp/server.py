@@ -2,13 +2,14 @@
 scenarios). A thin client of wwApi /v1; see PLAN.md for the design.
 
 Tiers: FREE tools read, preview, and work on drafts. CONFIRMED tools change
-what students are served, or cannot be undone (delete); the pi guard extension
+what students are served or draw, or cannot be undone (delete); the pi guard extension
 prompts the instructor on each call, keyed on the tool names in
 CONFIRMED_TOOLS."""
 
 from __future__ import annotations
 
 import sys
+import time
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -22,6 +23,7 @@ CONFIRMED_TOOLS = (
     "approve_scenario", "unapprove_scenario",
     "edit_live_question", "tag_live", "untag_live",
     "archive_question", "delete_question_draft",
+    "archive_scenario", "delete_scenario_draft", "grow_scenario",
 )
 
 INSTRUCTIONS = """\
@@ -33,15 +35,25 @@ Working rules:
 2. Call list_pools first and reuse an existing tag spelling exactly. A new tag
    needs the instructor's agreement in chat.
 3. Review, then save. Show candidates to the instructor (scenarios as
-   preview_scenario output, every framing) and save only what they accept. A
-   scenario can never be deleted. A question can be deleted only while it is
-   a draft that was never approved (delete_question_draft); after that it can
-   only be archived (archive_question), which restore_question undoes.
-4. approve_*, unapprove_*, edit_live_question, tag_live, untag_live and
-   archive_question change what students see, and delete_question_draft
-   cannot be undone. Only call them when the instructor asks.
-5. A failed call returns ok=false with wwApi's message and any `issues`; fix
-   those and retry rather than rephrasing blindly.
+   preview_scenario output: every framing for a focus method, the one text
+   for a single-framing method) and save only what they accept. A question or
+   scenario can be deleted only while it is a draft that was never approved
+   (delete_question_draft, delete_scenario_draft); after that it can only be
+   archived (archive_question, archive_scenario), which restore_question /
+   restore_scenario undo.
+4. approve_*, unapprove_*, edit_live_question, tag_live, untag_live,
+   archive_question, archive_scenario and grow_scenario change what students
+   see, and delete_question_draft / delete_scenario_draft cannot be undone.
+   Only call them when the instructor asks.
+5. unapprove_* and archive_* first check which saved problems the removal
+   would leave short (best effort: the check and the write are two calls). If
+   refused for that, show the instructor the refusal's findings (or that the
+   impact is unknown). Only if they still want it, call again with
+   confirm_short set to that refusal's confirm_token. Never invent a token: a
+   wrong or stale one is refused again with the current findings.
+6. A failed call returns ok=false with wwApi's message and any `issues`; fix
+   those and retry rather than rephrasing blindly. A failure with
+   for_instructor=true is shown to the instructor, not retried as is.
 """
 
 GUIDE_PREFACE = (
@@ -76,8 +88,15 @@ QUESTION_SHAPE = {
     ],
 }
 
+PRACTICE_NOTE = (
+    'Practice fields (group "scaffolds", ids in practice_fields) are optional '
+    "and all-or-none; wwMcp has no practice-question workflow yet, so leave "
+    "them out unless the instructor asks."
+)
+
 mcp = MCPServer("wwapi", instructions=INSTRUCTIONS, log_level="WARNING")
 _api: WwApi | None = None
+_sleep = time.sleep  # tests patch this
 
 
 def api() -> WwApi:
@@ -159,6 +178,89 @@ def _scenario_rows(owner: str = "mine") -> tuple[list[dict[str, Any]], dict[str,
     return rows, None
 
 
+def _scenario_row(scenario_id: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """(row, error_response). row is None when the id is not the caller's."""
+    rows, err = _scenario_rows("mine")
+    if err:
+        return None, err
+    hit = logic.filter_scenarios(rows, scenario_id=scenario_id)
+    return (hit[0] if hit else None), None
+
+
+def _impact_gate(
+    *, questions: list[str] = (), scenarios: list[str] = (),
+    tool: str, confirm_short: str,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """(summary, refusal). Asks wwApi what removing these from every pool does
+    to saved problems. A blocking result, or a check that failed or could not
+    be read, refuses with a `confirm_token` digest of those findings; the write
+    goes ahead only when nothing blocks or confirm_short equals the token of
+    THIS check, so an override cannot be set before a refusal was shown and
+    does not carry over to findings that changed. summary is None when the
+    check failed (and the caller confirmed anyway). Best effort: the check and
+    the write are two calls, and the pi prompt is what makes confirm_short an
+    instructor's word."""
+    body = {}
+    if questions:
+        body["remove_questions"] = list(questions)
+    if scenarios:
+        body["remove_scenarios"] = list(scenarios)
+    ids = [*questions, *scenarios]
+    r = api().post("/v1/problems/impact", json=body)
+    error = r.get("error") if not r["ok"] else logic.impact_malformed(r)
+    summary = None if error else logic.impact_summary(r)
+    if summary is not None and not summary["blocking"]:
+        return summary, None
+    token = logic.impact_token(tool, ids, summary)
+    if confirm_short and confirm_short == token:
+        return summary, None
+    note = logic.TOKEN_MISMATCH if confirm_short else ""
+    if summary is None:
+        return None, _fail(
+            logic.impact_unknown_refusal(tool, error, token, note),
+            impact_unknown=True, confirm_token=token,
+        )
+    return summary, _fail(
+        logic.impact_refusal(summary, tool, token, note),
+        impact=summary, confirm_token=token,
+    )
+
+
+def _with_impact(reply: dict[str, Any], summary: dict[str, Any] | None) -> dict[str, Any]:
+    """Attach the impact check to a write that went through."""
+    if not reply.get("ok"):
+        return reply
+    if summary is None:
+        reply["impact_unknown"] = True
+    elif any(summary[k] for k in ("short", "affected", "not_assessed", "other_instructors")):
+        reply["impact"] = summary
+    return reply
+
+
+def _gated_write(
+    path: str, *, tool: str, confirm_short: str,
+    questions: list[str] = (), scenarios: list[str] = (), json: Any = None,
+) -> dict[str, Any]:
+    summary, refusal = _impact_gate(
+        questions=questions, scenarios=scenarios, tool=tool, confirm_short=confirm_short,
+    )
+    if refusal:
+        return refusal
+    return _with_impact(api().post(path, json=json), summary)
+
+
+def _preview_post(body: dict[str, Any]) -> dict[str, Any]:
+    """POST a preview; resend a 429 preview_busy a few times (one preview runs
+    at a time on wwApi). Hard-to-satisfy and timeouts are never resent."""
+    r = api().post("/v1/draft/preview", json=body, timeout=LLM_TIMEOUT)
+    for _ in range(logic.PREVIEW_BUSY_RETRIES):
+        if not (r.get("http_status") == 429 and r.get("code") == "preview_busy"):
+            break
+        _sleep(logic.PREVIEW_BUSY_WAIT)
+        r = api().post("/v1/draft/preview", json=body, timeout=LLM_TIMEOUT)
+    return r
+
+
 # --------------------------------------------------------------------------
 # FREE: read and guidance
 
@@ -183,8 +285,10 @@ def authoring_guide(kind: str, format: str = "", sub_method: str = "") -> dict[s
     kind="question": give format ("tf" or "mc"). Returns the house rules and
       the object shape save_question_drafts accepts.
     kind="scenario": give sub_method for that method's rules and ordered field
-      spec (ids, kinds, limits, required placeholders). Omit sub_method to
-      list the methods you can author."""
+      spec (ids, kinds, limits, required placeholders), plus `framing` /
+      `framing_note` (how many bodies a student reads), `value_shapes` (the
+      JSON each field kind takes) and `flat_rule`. Omit sub_method to list the
+      methods you can author."""
     a = api()
     if kind == "question":
         fmt = logic.canonical_format(format)
@@ -217,10 +321,31 @@ def authoring_guide(kind: str, format: str = "", sub_method: str = "") -> dict[s
         spec = a.get("/v1/scenario-fields", sub_method=sub_method)
         if not spec["ok"]:
             return spec
+        unknown = logic.unknown_kinds(spec)
+        if unknown:
+            kinds = ", ".join(sorted({str(u["kind"]) for u in unknown}))
+            ids = ", ".join(str(u["id"]) for u in unknown)
+            return _fail(
+                f"this wwMcp does not know field kind(s) {kinds} (fields {ids}); "
+                f"update wwMcp before authoring {sub_method}",
+                unknown_kinds=unknown, spec=spec,
+            )
+        try:
+            framing = logic.preview_framing(spec)
+        except ValueError as e:
+            return _fail(str(e))
         out: dict[str, Any] = {
             "ok": True, "kind": "scenario", "sub_method": sub_method,
             "how_to_read": GUIDE_PREFACE,
         }
+        for k in ("framing", "bodies", "practice_fields", "spec_driven"):
+            if k in spec:
+                out[k] = spec[k]
+        out["framing_note"] = logic.framing_note(framing, spec.get("bodies"))
+        present = {f.get("kind") for f in spec.get("fields") or [] if isinstance(f, dict)}
+        out["value_shapes"] = {k: v for k, v in logic.KIND_HELP.items() if k in present}
+        out["flat_rule"] = logic.FLAT_RULE
+        out["practice_note"] = PRACTICE_NOTE
         rules = a.get("/v1/draft/chat/prompt", sub_method=sub_method)
         if rules["ok"]:
             out["house_rules"] = rules.get("system_prompt")
@@ -308,9 +433,12 @@ def list_scenarios(
     owner: str = "mine", include_fields: bool = False,
 ) -> dict[str, Any]:
     """User-authored scenarios. owner="mine" (default; every status) or "all"
-    (adds other instructors' approved ones). Filter by sub_method, status, or
-    one scenario_id. include_fields=true adds the authored fields (use it
-    before editing one)."""
+    (adds other instructors' approved ones). Filter by sub_method, status
+    ("draft"|"approved"|"archived"; an archived row reads "retired"), or one
+    scenario_id. include_fields=true adds the authored fields (use it before
+    editing one). Your rows carry `deletable` (true = delete_scenario_draft
+    will work), `ever_approved`, `parked_pools`, and growth keys (bank_seeds,
+    growing_to, grow_error)."""
     rows, err = _scenario_rows(owner)
     if err:
         return err
@@ -324,7 +452,9 @@ def list_scenarios(
 @mcp.tool()
 def scenario_status(scenario_id: str) -> dict[str, Any]:
     """Where one of your scenarios is: draft, generating, approved, failed or
-    retired. Poll this after approve_scenario (generation takes a while)."""
+    retired (archived). Poll this after approve_scenario (generation takes a
+    while) and after grow_scenario, until `growing_to` is gone; bank_seeds,
+    solutions, skipped_seeds and grow_error appear when they apply."""
     if (bad := _bad_id(scenario_id)):
         return bad
     return api().get("/v1/scenarios/status", scenario_id=scenario_id)
@@ -340,22 +470,34 @@ def preview_scenario(
     preview_seed: int = 1, full: bool = False,
 ) -> dict[str, Any]:
     """Validate scenario fields and render them as a student would see them.
-    Saves nothing. Returns the rendered text for one draw plus `variants`:
-    all six focus x direction framings. A student sees exactly ONE framing, so
-    each must read correctly on its own. Show these to the instructor before
-    saving. Invalid fields return ok=false with `issues`.
+    Saves nothing. Returns the rendered text for one draw and the drawn
+    values. A focus method (framing "focus") also returns `variants`, the six
+    focus x direction framings; a student sees exactly ONE, so each must read
+    correctly alone. A single-framing method returns its one text. Show these
+    to the instructor before saving. Invalid fields return ok=false with
+    `issues`; a failure with for_instructor=true carries `advice`.
 
     preview_seed changes the drawn numbers. full=true returns wwApi's whole
-    payload (data, solution) instead of the trimmed view."""
-    r = api().post(
-        "/v1/draft/preview",
-        json={"sub_method": sub_method, "fields": fields,
-              "preview_seed": preview_seed, "variants": True},
-        timeout=LLM_TIMEOUT,
-    )
-    if not r["ok"] or full:
-        return r
-    return logic.trim_preview(r)
+    reply (data, solution) instead of the trimmed view."""
+    spec = api().get("/v1/scenario-fields", sub_method=sub_method)
+    if not spec["ok"]:
+        return spec
+    try:
+        framing = logic.preview_framing(spec)
+    except ValueError as e:
+        return _fail(str(e))
+    body: dict[str, Any] = {
+        "sub_method": sub_method, "fields": fields, "preview_seed": preview_seed,
+    }
+    if framing == "focus":
+        body["variants"] = True
+    r = _preview_post(body)
+    if not r["ok"]:
+        return logic.preview_failure(r)
+    framing = r.get("framing") or framing
+    if full:
+        return {**r, "framing": framing}
+    return logic.trim_preview(r, framing)
 
 
 @mcp.tool()
@@ -392,7 +534,8 @@ def save_question_drafts(questions: list[dict[str, Any]]) -> dict[str, Any]:
 def save_scenario_draft(sub_method: str, fields: dict[str, Any]) -> dict[str, Any]:
     """Save a scenario as a new draft and return its scenario_id. Run
     preview_scenario first and save only after the instructor accepts the
-    preview: there is no delete. Invalid fields return `issues`."""
+    preview. A draft that was never approved can be deleted with
+    delete_scenario_draft. Invalid fields return `issues`."""
     return api().post("/v1/scenarios", json={"sub_method": sub_method, "fields": fields})
 
 
@@ -417,6 +560,15 @@ def restore_question(question_id: str) -> dict[str, Any]:
     if (bad := _bad_id(question_id)):
         return bad
     return api().post(f"/v1/questions/{question_id}/restore")
+
+
+@mcp.tool()
+def restore_scenario(scenario_id: str) -> dict[str, Any]:
+    """Bring one of your ARCHIVED scenarios back as a draft. Its pools come
+    back only when it is approved again. Refused unless it is archived."""
+    if (bad := _bad_id(scenario_id)):
+        return bad
+    return api().post(f"/v1/scenarios/{scenario_id}/restore")
 
 
 @mcp.tool()
@@ -482,7 +634,9 @@ def server_draft_scenario(
     """Have wwApi's own drafting model write or revise scenario fields.
     message = what you want ("a scenario about maple syrup sugar content").
     Pass the current `fields` to revise them. Returns a complete field set;
-    nothing is saved. Check it with preview_scenario."""
+    nothing is saved. Check it with preview_scenario. A field returned as null
+    (an optional range) means the model removed it: send it back as is or
+    drop the key."""
     body: dict[str, Any] = {"sub_method": sub_method, "message": message}
     if fields:
         body["fields"] = fields
@@ -504,12 +658,18 @@ def approve_question(question_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-def unapprove_question(question_id: str) -> dict[str, Any]:
+def unapprove_question(question_id: str, confirm_short: str = "") -> dict[str, Any]:
     """CONFIRMED. Return an approved concept question to draft. It leaves its
-    pools at once; its tags come back as draft tags and reapply on approve."""
+    pools at once; its tags come back as draft tags and reapply on approve.
+    Refused if saved problems would go short (or the check fails): show the
+    instructor, and only if they still want it call again with confirm_short
+    set to the refusal's confirm_token."""
     if (bad := _bad_id(question_id)):
         return bad
-    return api().post(f"/v1/questions/{question_id}/unapprove")
+    return _gated_write(
+        f"/v1/questions/{question_id}/unapprove", tool="unapprove_question",
+        confirm_short=confirm_short, questions=[question_id],
+    )
 
 
 @mcp.tool()
@@ -524,12 +684,68 @@ def approve_scenario(scenario_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-def unapprove_scenario(scenario_id: str) -> dict[str, Any]:
+def unapprove_scenario(scenario_id: str, confirm_short: str = "") -> dict[str, Any]:
     """CONFIRMED. Return an approved scenario to draft. It stops serving at
-    once; a later approve regenerates the same seed block."""
+    once and leaves every pool (every instructor's tags on it are parked);
+    approving it again restores them and regenerates the same seed block.
+    Refused if saved problems would go short (or the check fails): show the
+    instructor, and only if they still want it call again with confirm_short
+    set to the refusal's confirm_token."""
     if (bad := _bad_id(scenario_id)):
         return bad
-    return api().post(f"/v1/scenarios/{scenario_id}/unapprove")
+    return _gated_write(
+        f"/v1/scenarios/{scenario_id}/unapprove", tool="unapprove_scenario",
+        confirm_short=confirm_short, scenarios=[scenario_id],
+    )
+
+
+@mcp.tool()
+def archive_scenario(scenario_id: str, confirm_short: str = "") -> dict[str, Any]:
+    """CONFIRMED. Archive one of your scenarios: it stops serving and leaves
+    every pool. restore_scenario brings it back as a draft. This is the only
+    way to put away a scenario that was ever approved; a draft that never was
+    can be deleted instead. Refused while it is generating, and if saved
+    problems would go short (or the check fails): show the instructor, and
+    only if they still want it call again with confirm_short set to the
+    refusal's confirm_token. Its status then reads "retired"."""
+    if (bad := _bad_id(scenario_id)):
+        return bad
+    # wwApi's verb and status are still `retire` / `retired`.
+    return _gated_write(
+        "/v1/scenarios/retire", tool="archive_scenario", confirm_short=confirm_short,
+        scenarios=[scenario_id], json={"scenario_id": scenario_id},
+    )
+
+
+@mcp.tool()
+def delete_scenario_draft(scenario_id: str) -> dict[str, Any]:
+    """CONFIRMED. Permanently delete one of your DRAFT scenarios that has
+    never been approved (list_scenarios shows `deletable`). There is no undo.
+    Anything else is refused: use archive_scenario."""
+    if (bad := _bad_id(scenario_id)):
+        return bad
+    row, err = _scenario_row(scenario_id)
+    if err:
+        return err
+    refusal = logic.scenario_delete_refusal(row, scenario_id)
+    if refusal:
+        return _fail(refusal)
+    return api().delete(f"/v1/scenarios/{scenario_id}")
+
+
+@mcp.tool()
+def grow_scenario(scenario_id: str, total: int) -> dict[str, Any]:
+    """CONFIRMED. Generate more seeds for one of your APPROVED scenarios.
+    total is the new TOTAL of seeds attempted (bank_seeds), not of solutions:
+    it must be above the current bank_seeds and at most wwApi's cap (50 by
+    default), and some seeds may be skipped. Growing changes the numbers that
+    students on unfrozen seeds draw: tell the instructor before growing a
+    scenario that is in use. Runs in the background: poll scenario_status
+    until growing_to is gone. A growth can fail (grow_error) while the
+    scenario stays approved."""
+    if (bad := _bad_id(scenario_id)):
+        return bad
+    return api().post(f"/v1/scenarios/{scenario_id}/grow", json={"total": total})
 
 
 @mcp.tool()
@@ -547,17 +763,23 @@ def edit_live_question(question_id: str, changes: dict[str, Any]) -> dict[str, A
 
 
 @mcp.tool()
-def archive_question(question_id: str) -> dict[str, Any]:
+def archive_question(question_id: str, confirm_short: str = "") -> dict[str, Any]:
     """CONFIRMED. Archive one of your concept questions (draft or approved):
     "not for this term or class". An approved one leaves every pool at once,
     so a pool that a WeBWorK problem draws from gets smaller. An archived
     question cannot be edited or tagged; restore_question brings it back as a
     draft with its tags. This is the only way to put away a question that was
-    ever approved; a draft that never was can be deleted instead."""
+    ever approved; a draft that never was can be deleted instead. Refused if
+    saved problems would go short (or the check fails): show the instructor,
+    and only if they still want it call again with confirm_short set to the
+    refusal's confirm_token."""
     if (bad := _bad_id(question_id)):
         return bad
     # wwApi's verb and status are still `retire` / `retired`.
-    return api().post(f"/v1/questions/{question_id}/retire")
+    return _gated_write(
+        f"/v1/questions/{question_id}/retire", tool="archive_question",
+        confirm_short=confirm_short, questions=[question_id],
+    )
 
 
 @mcp.tool()
@@ -579,7 +801,10 @@ def delete_question_draft(question_id: str) -> dict[str, Any]:
 
 def _tag_params(
     tag: str, question_id: str, scenario_id: str, sub_method: str, method_type: str,
+    *, gate_own: bool = False,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """gate_own (tag_live): refuse one of your own scenarios that is not
+    approved, with a usable message instead of wwApi's 404/409."""
     if bool(question_id) == bool(scenario_id):
         return None, _fail("give exactly one of question_id or scenario_id")
     if (bad := _bad_id(question_id or scenario_id)):
@@ -592,12 +817,19 @@ def _tag_params(
         if refusal:
             return None, _fail(refusal)
         return {"tag": tag, "question_id": question_id}, None
-    if not (sub_method and method_type):
-        rows, err = _scenario_rows("all")
-        if err:
-            return None, err
-        hit = logic.filter_scenarios(rows, scenario_id=scenario_id)
-        if hit:
+    need_lookup = not (sub_method and method_type)
+    if gate_own or need_lookup:
+        # One GET serves both the gate (own rows) and the method lookup.
+        r = api().get("/v1/scenarios")
+        if not r["ok"]:
+            return None, r
+        own = logic.filter_scenarios(r.get("mine") or [], scenario_id=scenario_id)
+        if gate_own and own:
+            refusal = logic.scenario_tag_refusal(own[0], scenario_id)
+            if refusal:
+                return None, _fail(refusal)
+        hit = own or logic.filter_scenarios(r.get("approved") or [], scenario_id=scenario_id)
+        if hit and need_lookup:
             sub_method = sub_method or hit[0].get("sub_method", "")
             method_type = method_type or hit[0].get("method_type", "")
     if not (sub_method and method_type):
@@ -620,8 +852,11 @@ def tag_live(
     question (question_id) or a servable scenario (scenario_id; a bank
     scenario also needs sub_method and method_type). This changes the pool's
     membership, which changes what un-served students draw. Draft questions
-    carry their tags via update_question_draft instead."""
-    params, err = _tag_params(tag, question_id, scenario_id, sub_method, method_type)
+    carry their tags via update_question_draft instead; a scenario of yours
+    must be approved first."""
+    params, err = _tag_params(
+        tag, question_id, scenario_id, sub_method, method_type, gate_own=True,
+    )
     if err:
         return err
     return api().request("POST", "/v1/tags", params=params)
@@ -633,7 +868,8 @@ def untag_live(
     sub_method: str = "", method_type: str = "",
 ) -> dict[str, Any]:
     """CONFIRMED. Remove a served item from one of your pools (your own tag
-    rows only). Same arguments as tag_live."""
+    rows only). Same arguments as tag_live. No saved-problem check: wwApi's
+    impact check covers only removal from every pool, not from one."""
     params, err = _tag_params(tag, question_id, scenario_id, sub_method, method_type)
     if err:
         return err

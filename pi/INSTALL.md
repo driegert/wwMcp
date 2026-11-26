@@ -44,6 +44,7 @@ In `PROFILE_TOOLS`, add the authoring profile:
 			"approve_question", "unapprove_question", "approve_scenario", "unapprove_scenario",
 			"edit_live_question", "tag_live", "untag_live",
 			"archive_question", "delete_question_draft",
+			"archive_scenario", "restore_scenario", "delete_scenario_draft", "grow_scenario",
 		],
 	},
 ```
@@ -58,6 +59,13 @@ cp /path/to/wwMcp/pi/pool_checker.md ~/.pi/agent/agents/pool_checker.md
 Then set `model:` in the copied `pool_checker.md` to one of your own models
 (a small fast one with thinking off is enough; add `model_fallbacks:` if you
 use them).
+
+The guard shows `confirm_short` near the top of the prompt. On the four
+saved-problem-gated tools (`archive_question`, `unapprove_question`,
+`unapprove_scenario`, `archive_scenario`) it is a 10-character token that
+only a refusal returns, bound to the findings that refusal listed. So a
+prompt carrying one means the agent was refused first and should have shown
+you why.
 
 ## 4. Launcher
 

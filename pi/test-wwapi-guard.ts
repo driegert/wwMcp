@@ -17,6 +17,9 @@ ok("wwapi_dev server name also guarded", (await run("mcp__wwapi_dev__tag_live", 
 ok("archive is confirmed", (await run("mcp__wwapi__archive_question", ui(false)))?.block === true);
 ok("delete is confirmed", (await run("mcp__wwapi__delete_question_draft", ui(false)))?.block === true);
 ok("restore is free", (await run("mcp__wwapi__restore_question", ui(false))) === undefined);
+for (const t of ["archive_scenario", "delete_scenario_draft", "grow_scenario"])
+	ok(`${t} is confirmed`, (await run(`mcp__wwapi__${t}`, ui(false)))?.block === true);
+ok("restore_scenario is free", (await run("mcp__wwapi__restore_scenario", ui(false))) === undefined);
 ok("no UI blocks without asking", (await run("mcp__wwapi__untag_live", { hasUI: false }))?.block === true);
 process.env.PI_SUBAGENT = "true";
 const n = asked.length;
@@ -33,6 +36,8 @@ ok("oversized input is refused, never shown clipped", huge?.block === true && as
 const shown = summary({ changes: { text: "long stem", is_true: false }, question_id: "q_x_0001" })!;
 ok("answer and id are shown before the text", shown.indexOf("question_id") < shown.indexOf("is_true") && shown.indexOf("is_true") < shown.indexOf('"text"'));
 ok("nothing is truncated", !shown.includes("truncated") && summary({ changes: { text: "y".repeat(5000) } })!.includes("y".repeat(5000)));
+const gated = summary({ tag: "t", total: 12, confirm_short: "3f9a0c1d2e", scenario_id: "owa_x_01" })!;
+ok("confirm_short token is shown whole, and with total before the tag", gated.includes('"confirm_short": "3f9a0c1d2e"') && gated.indexOf("scenario_id") < gated.indexOf("confirm_short") && gated.indexOf("confirm_short") < gated.indexOf("total") && gated.indexOf("total") < gated.indexOf('"tag"'));
 for (const [l, c] of out) console.log((c ? "PASS " : "FAIL ") + l);
 console.log(asked[0]);
 process.exit(out.every(([, c]) => c) ? 0 : 1);
