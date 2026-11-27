@@ -298,8 +298,10 @@ def read_source(path: str) -> tuple[str | None, str | None]:
 # --------------------------------------------------------------------------
 # Scenario authoring: field kinds, framings, previews
 
-# The one list of field kinds, for guidance only. A kind wwApi emits that is
-# not here makes authoring_guide refuse that method until wwMcp is updated.
+# Fallback guidance per field kind, for servers older than the one that sends
+# `kind_shapes` in /v1/scenario-fields; delete once production sends it. When
+# the server sends it, its lines win (see kind_lines). A kind with no line in
+# either source makes authoring_guide refuse that method until wwMcp is updated.
 KIND_HELP = {
     "text": "a JSON string (min/max = characters)",
     "textarea": "a JSON string (min/max = characters)",
@@ -331,12 +333,34 @@ PREVIEW_BUSY_WAIT = 2.0  # seconds before each
 _DRAWN_STR_MAX = 80
 
 
+_KIND_LINE_MAX = 400  # characters; a guidance line, not a document
+
+
+def _good_kind_line(k: Any, v: Any) -> bool:
+    return (
+        isinstance(k, str) and isinstance(v, str)
+        and bool(v.strip()) and len(v) <= _KIND_LINE_MAX
+        and "\n" not in v and "\r" not in v
+    )
+
+
+def kind_lines(spec: dict[str, Any]) -> dict[str, str]:
+    """Guidance line per field kind: the server's `kind_shapes` over KIND_HELP.
+    The whole `kind_shapes` is ignored unless it is an object whose every
+    value is one non-blank line of at most _KIND_LINE_MAX characters."""
+    shapes = spec.get("kind_shapes")
+    if isinstance(shapes, dict) and all(_good_kind_line(k, v) for k, v in shapes.items()):
+        return {**KIND_HELP, **shapes}
+    return dict(KIND_HELP)
+
+
 def unknown_kinds(spec: dict[str, Any]) -> list[dict[str, str]]:
-    """Fields whose kind this wwMcp has no help for, in spec order."""
+    """Fields whose kind has no guidance line (server or KIND_HELP), in spec order."""
+    known = kind_lines(spec)
     return [
         {"id": f.get("id"), "kind": f.get("kind")}
         for f in spec.get("fields") or []
-        if isinstance(f, dict) and f.get("kind") not in KIND_HELP
+        if isinstance(f, dict) and f.get("kind") not in known
     ]
 
 
