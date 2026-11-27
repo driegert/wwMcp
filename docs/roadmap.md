@@ -38,9 +38,9 @@ ENDDOCUMENT();
 - A tool over `POST /v1/problem-check` for concept pool sizes (not built when
   methods on questions landed, 2026-11-11).
 - wwApi v0.5.x kinds (`labelled_props`, per-method `select`, generated
-  hypotheses, two-way ANOVA preview plot): one `KIND_HELP` entry per new kind.
-- wwApi may add a value-shape line per field kind to `/v1/scenario-fields`;
-  when it does, drop `logic.KIND_HELP`.
+  hypotheses, two-way ANOVA preview plot): wwApi describes new kinds itself
+  through `kind_shapes`; no wwMcp change needed once production sends it.
+- Delete `logic.KIND_HELP` once no supported wwApi predates `kind_shapes`.
 - RPC librarian: a long-lived `pi --mode rpc` pool reader behind an
   `ask_librarian` tool, once pools or sessions outgrow the one-shot check.
 - In-session activation (hidden server + a menu toggle) if `mcp-menu` returns.

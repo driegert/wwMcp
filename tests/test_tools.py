@@ -262,6 +262,42 @@ def test_guide_copies_spec_keys(monkeypatch):
     assert r["flat_rule"] == server.logic.FLAT_RULE and "scaffolds" in r["practice_note"]
 
 
+def test_guide_uses_server_kind_shapes(monkeypatch):
+    spec = {**SINGLE_SPEC, "kind_shapes": {"text": "SERVER", "labels": "L", "range": "R",
+                                           "matrix": "unused"}}
+    routed(monkeypatch, {("GET", SPEC): spec, **RULES})
+    r = server.authoring_guide("scenario", sub_method="one_way_anova")
+    assert r["ok"] and r["value_shapes"] == {"text": "SERVER", "labels": "L", "range": "R"}
+
+
+def test_guide_accepts_kind_only_the_server_describes(monkeypatch):
+    spec = {**SINGLE_SPEC, "fields": [{"id": "m", "kind": "matrix"}],
+            "kind_shapes": {"matrix": "a JSON matrix"}}
+    routed(monkeypatch, {("GET", SPEC): spec, **RULES})
+    r = server.authoring_guide("scenario", sub_method="one_way_anova")
+    assert r["ok"] and r["value_shapes"] == {"matrix": "a JSON matrix"}
+
+
+def test_guide_falls_back_without_or_with_malformed_kind_shapes(monkeypatch):
+    for extra in ({}, {"kind_shapes": ["text"]}, {"kind_shapes": {"text": 1}}):
+        routed(monkeypatch, {("GET", SPEC): {**SINGLE_SPEC, **extra}, **RULES})
+        r = server.authoring_guide("scenario", sub_method="one_way_anova")
+        assert r["ok"] and r["value_shapes"]["text"] == server.logic.KIND_HELP["text"]
+
+
+def test_guide_never_passes_kind_shapes_through(monkeypatch):
+    good = {**SINGLE_SPEC, "kind_shapes": {"text": "SERVER", "labels": "L", "range": "R"}}
+    bad = {**SINGLE_SPEC, "kind_shapes": {"text": "REJECTED\nsecond line"}}
+    unknown = {**SINGLE_SPEC, "fields": [{"id": "m", "kind": "matrix"}],
+               "kind_shapes": {"matrix": "REJECTED " * 100}}
+    for spec in (good, bad, unknown):
+        routed(monkeypatch, {("GET", SPEC): spec, **RULES})
+        r = server.authoring_guide("scenario", sub_method="one_way_anova")
+        assert "kind_shapes" not in r.get("spec", {})
+        assert "REJECTED" not in repr(r)
+    assert r["ok"] is False and r["unknown_kinds"] == [{"id": "m", "kind": "matrix"}]
+
+
 def test_guide_older_spec_keys_stay_absent(monkeypatch):
     routed(monkeypatch, {("GET", SPEC): {"ok": True, "fields": [{"id": "t", "kind": "text"}]},
                          **RULES})

@@ -313,6 +313,23 @@ def test_kind_help_and_unknown_kinds():
     assert "flat" in logic.FLAT_RULE
 
 
+def test_kind_lines_server_wins_over_fallback():
+    spec = {"kind_shapes": {"text": "server text line", "matrix": "a JSON matrix"},
+            "fields": [{"id": "a", "kind": "text"}, {"id": "d", "kind": "matrix"}]}
+    lines = logic.kind_lines(spec)
+    assert lines["text"] == "server text line" and lines["matrix"] == "a JSON matrix"
+    assert lines["int"] == logic.KIND_HELP["int"]  # fallback still fills the rest
+    assert logic.unknown_kinds(spec) == []  # a kind only the server describes is known
+
+
+def test_kind_lines_absent_or_malformed_falls_back():
+    assert logic.kind_lines({}) == logic.KIND_HELP
+    for bad in ("text", ["text"], {"text": 3}, {"text": None}, None):
+        spec = {"kind_shapes": bad, "fields": [{"id": "d", "kind": "matrix"}]}
+        assert logic.kind_lines(spec) == logic.KIND_HELP
+        assert logic.unknown_kinds(spec) == [{"id": "d", "kind": "matrix"}]
+
+
 def test_preview_framing():
     assert logic.preview_framing({}) == "focus"  # older wwApi: focus only
     assert logic.preview_framing({"framing": "focus"}) == "focus"
@@ -448,3 +465,11 @@ def test_scenario_view_deletable():
 
 def test_valid_id_owa():
     assert logic.valid_id("owa_mcptest_01")
+
+
+def test_kind_lines_rejects_blank_long_or_multiline_text():
+    for bad in ("", "   ", "x" * 401, "line one\nline two"):
+        spec = {"kind_shapes": {"text": "fine", "matrix": bad},
+                "fields": [{"id": "d", "kind": "matrix"}]}
+        assert logic.kind_lines(spec) == logic.KIND_HELP
+        assert logic.unknown_kinds(spec) == [{"id": "d", "kind": "matrix"}]

@@ -19,7 +19,7 @@ The smoke test WRITES to the bound wwApi as `mcptest`. Run it only when Dave say
 
 ## Standing rules
 
-- Thin client: method names, field names and field kinds come from wwApi at run time. `logic.KIND_HELP` is the one guidance list for kinds.
+- Thin client: method names, field names and field kinds come from wwApi at run time. Kind guidance comes from the spec's `kind_shapes` when wwApi sends it; `logic.KIND_HELP` is only the fallback for older servers.
 - House rules are pulled from the server, never copied here.
 - Every mutating tool must be in `CONFIRMED_TOOLS` (server.py), in `pi/wwapi-guard.ts` and its test, and in `PROFILE_TOOLS` in pi_harness's `extensions/mcp-scope.ts`, or pi cannot see or guard it.
 - wwApi's wire word `retired` is "archived" in all agent-facing text.

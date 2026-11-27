@@ -107,9 +107,13 @@ one `body`, no variants, so `authoring_guide` reports `framing`/`bodies` and
 
 ## Field kinds
 
-Field kinds are not listed here beyond `logic.KIND_HELP` (guidance, surfaced
-as `value_shapes`); an unknown kind makes `authoring_guide` fail for that
-method until wwMcp is updated.
+Field kinds are not listed here. `authoring_guide` surfaces the spec's
+`kind_shapes` lines as `value_shapes`; `logic.KIND_HELP` is the fallback for a
+wwApi that does not send them. `kind_shapes` is used only when every value is
+one non-blank line of bounded length; otherwise it is ignored whole, and it is
+never passed through in `spec`. A kind with no line in either source makes
+`authoring_guide` fail for that method until wwApi describes it or wwMcp is
+updated.
 
 ## Preview errors and the 429 resend
 

@@ -326,9 +326,10 @@ def authoring_guide(kind: str, format: str = "", sub_method: str = "") -> dict[s
             kinds = ", ".join(sorted({str(u["kind"]) for u in unknown}))
             ids = ", ".join(str(u["id"]) for u in unknown)
             return _fail(
-                f"this wwMcp does not know field kind(s) {kinds} (fields {ids}); "
-                f"update wwMcp before authoring {sub_method}",
-                unknown_kinds=unknown, spec=spec,
+                f"no usable description of field kind(s) {kinds} (fields {ids}) from "
+                f"wwApi or in this wwMcp; update wwApi or wwMcp before authoring {sub_method}",
+                unknown_kinds=unknown,
+                spec={k: v for k, v in spec.items() if k != "kind_shapes"},
             )
         try:
             framing = logic.preview_framing(spec)
@@ -343,7 +344,7 @@ def authoring_guide(kind: str, format: str = "", sub_method: str = "") -> dict[s
                 out[k] = spec[k]
         out["framing_note"] = logic.framing_note(framing, spec.get("bodies"))
         present = {f.get("kind") for f in spec.get("fields") or [] if isinstance(f, dict)}
-        out["value_shapes"] = {k: v for k, v in logic.KIND_HELP.items() if k in present}
+        out["value_shapes"] = {k: v for k, v in logic.kind_lines(spec).items() if k in present}
         out["flat_rule"] = logic.FLAT_RULE
         out["practice_note"] = PRACTICE_NOTE
         rules = a.get("/v1/draft/chat/prompt", sub_method=sub_method)
@@ -357,7 +358,9 @@ def authoring_guide(kind: str, format: str = "", sub_method: str = "") -> dict[s
                 "draft with preview_scenario, and tell the instructor the rules "
                 "were not available."
             )
-        out["spec"] = {k: v for k, v in spec.items() if k not in ("ok", "http_status")}
+        # kind_shapes is surfaced only as value_shapes, after it has been checked
+        out["spec"] = {k: v for k, v in spec.items()
+                       if k not in ("ok", "http_status", "kind_shapes")}
         return out
     return _fail('kind must be "question" or "scenario"')
 
