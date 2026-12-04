@@ -40,6 +40,10 @@ ENDDOCUMENT();
 - wwApi v0.5.x kinds (`labelled_props`, per-method `select`, generated
   hypotheses, two-way ANOVA preview plot): wwApi describes new kinds itself
   through `kind_shapes`; no wwMcp change needed once production sends it.
+- Computed problems (wwApi method `computed`, `builder: "definition"`): tools
+  to read the definition schema (`GET /v1/computed/schema?version=1`), preview,
+  save, approve and grow a definition. Refused for now (see design.md,
+  "Methods not built from fields").
 - Delete `logic.KIND_HELP` once no supported wwApi predates `kind_shapes`.
 - RPC librarian: a long-lived `pi --mode rpc` pool reader behind an
   `ask_librarian` tool, once pools or sessions outgrow the one-shot check.
