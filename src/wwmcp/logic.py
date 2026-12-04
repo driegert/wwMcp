@@ -364,6 +364,26 @@ def unknown_kinds(spec: dict[str, Any]) -> list[dict[str, str]]:
     ]
 
 
+def unsupported_builder(spec: dict[str, Any]) -> str | None:
+    """Refusal message when wwApi builds this method from something other than
+    fields, or None when it is a field-built method. `builder` is "templates"
+    for a method authored as fields; a wwApi that predates the key has only
+    such methods. Branch on this, never on the method's name."""
+    builder = spec.get("builder")
+    if builder is None or builder == "templates":
+        return None
+    return (
+        f"wwApi builds {spec.get('sub_method')} from a {builder!r} document, not "
+        "from fields, and this wwMcp has no tools for that yet"
+    )
+
+
+BUILDER_ADVICE = (
+    "Do not draft, preview or save this method here. Tell the instructor it "
+    "has to be written outside wwMcp for now."
+)
+
+
 def preview_framing(spec: dict[str, Any]) -> str:
     """The method's preview framing, "focus" or "single". A wwApi older than v0.5 sends no `framing` and has
     only focus methods. Anything else is a framing this code cannot render."""

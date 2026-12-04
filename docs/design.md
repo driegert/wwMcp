@@ -115,6 +115,22 @@ never passed through in `spec`. A kind with no line in either source makes
 `authoring_guide` fail for that method until wwApi describes it or wwMcp is
 updated.
 
+## Methods not built from fields
+
+(2026-12-04.) wwApi's field spec carries `builder`: `"templates"` for a method
+authored as fields, `"definition"` for computed problems (one JSON document
+that an engine turns into answers; its spec has no fields). wwMcp has no tools
+for a definition yet, so `authoring_guide` and `preview_scenario` refuse any
+method whose `builder` is not `"templates"` (`for_instructor=true`, with
+`advice`), before any other request is sent. A spec with no `builder` is a
+field-built method on an older wwApi. The test is on `builder`, never on the
+method's name.
+
+The other scenario tools are not gated here; wwApi refuses them. Computed
+problems need a specially flagged key, and an ordinary labelled key gets 403
+for every computed write. Do not put a flagged key in a wwMcp profile until
+the computed-problem tools exist.
+
 ## Preview errors and the 429 resend
 
 (wwApi v0.5.) `preview_hard_to_satisfy` and `preview_timeout` come back with

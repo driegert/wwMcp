@@ -321,6 +321,9 @@ def authoring_guide(kind: str, format: str = "", sub_method: str = "") -> dict[s
         spec = a.get("/v1/scenario-fields", sub_method=sub_method)
         if not spec["ok"]:
             return spec
+        if (refusal := logic.unsupported_builder(spec)):
+            return _fail(refusal, builder=spec.get("builder"), for_instructor=True,
+                         advice=logic.BUILDER_ADVICE)
         unknown = logic.unknown_kinds(spec)
         if unknown:
             kinds = ", ".join(sorted({str(u["kind"]) for u in unknown}))
@@ -485,6 +488,9 @@ def preview_scenario(
     spec = api().get("/v1/scenario-fields", sub_method=sub_method)
     if not spec["ok"]:
         return spec
+    if (refusal := logic.unsupported_builder(spec)):
+        return _fail(refusal, builder=spec.get("builder"), for_instructor=True,
+                     advice=logic.BUILDER_ADVICE)
     try:
         framing = logic.preview_framing(spec)
     except ValueError as e:

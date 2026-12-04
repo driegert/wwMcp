@@ -224,6 +224,30 @@ def test_preview_unknown_framing_or_spec_failure_sends_nothing(monkeypatch):
     assert server.preview_scenario("x", {}) == down and api.sent("POST") == []
 
 
+DEFINITION_SPEC = {"ok": True, "sub_method": "computed", "builder": "definition",
+                   "schema_url": "/v1/computed/schema?version=1", "fields": []}
+
+
+def test_a_method_not_built_from_fields_is_refused_and_nothing_is_sent(monkeypatch):
+    api = routed(monkeypatch, {("GET", SPEC): DEFINITION_SPEC})
+    for r in (server.authoring_guide("scenario", sub_method="computed"),
+              server.preview_scenario("computed", {"definition": "{}"})):
+        assert not r["ok"] and r["builder"] == "definition" and r["for_instructor"] is True
+        assert "'definition'" in r["error"] and "computed" in r["error"]
+        assert r["advice"] == server.logic.BUILDER_ADVICE
+    # only the spec was read: no rules fetch, no preview
+    assert {c[1] for c in api.calls} == {SPEC} and api.sent("POST") == []
+
+
+def test_builder_templates_or_absent_is_authored_as_before(monkeypatch):
+    for spec in (FOCUS_SPEC, {**FOCUS_SPEC, "builder": "templates"}):
+        api = routed(monkeypatch, {("GET", SPEC): spec, ("POST", PREVIEW): RENDERED,
+                                   ("GET", "/v1/draft/chat/prompt"): {"ok": True, "system_prompt": "R"}})
+        assert server.preview_scenario("single_mean", {"title": "T"})["ok"]
+        assert len(api.sent("POST", PREVIEW)) == 1
+        assert server.authoring_guide("scenario", sub_method="single_mean")["ok"]
+
+
 def test_preview_busy_is_resent_then_advised(monkeypatch):
     api = routed(monkeypatch, {("GET", SPEC): SINGLE_SPEC, ("POST", PREVIEW): BUSY})
     r = server.preview_scenario("one_way_anova", {})
