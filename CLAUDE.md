@@ -3,8 +3,8 @@
 A FastMCP server (Python, stdio) that lets a pi agent author wwApi content:
 concept questions and base scenarios. A thin client of wwApi's `/v1`
 instructor endpoints, bound at launch to one wwApi profile; it reuses no
-wwUtils code. wwApi's main line is the `dev` branch at
-`/home/dave/git_repos/wwApi`.
+wwUtils code. wwApi is the sibling checkout `../wwApi`; its working branch is
+`develop`, and `main` holds releases.
 
 ## Commands (uv only)
 
