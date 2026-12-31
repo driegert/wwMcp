@@ -30,6 +30,8 @@ the scenario lifecycle (preview with six variants, save, edit, approve and
 poll, tag/untag, growth, unapprove, archive/restore); one-way ANOVA (single
 framing, `labels` kind, preview, save and delete), skipped with a NOTE if
 the wwApi does not list it; local `server_draft_questions` refusals.
+Computed problems: guide, preview, save, update and delete of a never-approved
+draft; with a key that may not write them, only that the refusal is clear.
 `--llm` also calls both `server_draft_*` tools (costs tokens).
 
 What it leaves behind: each run leaves one archived question and one

@@ -1,5 +1,5 @@
-"""wwMcp: MCP tools for authoring wwApi content (concept questions and base
-scenarios). A thin client of wwApi /v1; see docs/design.md for the design.
+"""wwMcp: MCP tools for authoring wwApi content (concept questions, base
+scenarios and computed problems). A thin client of wwApi /v1; see docs/design.md for the design.
 
 Tiers: FREE tools read, preview, and work on drafts. CONFIRMED tools change
 what students are served or draw, or cannot be undone (delete); the pi guard extension
@@ -28,7 +28,8 @@ CONFIRMED_TOOLS = (
 
 INSTRUCTIONS = """\
 Author wwApi content for an instructor: concept questions (true/false,
-multiple choice) and base scenarios for randomized statistics questions.
+multiple choice), base scenarios for randomized statistics questions, and
+computed problems (one JSON definition that makes many versions of a problem).
 
 Working rules:
 1. Call authoring_guide before writing anything; it carries the house rules.
@@ -54,6 +55,11 @@ Working rules:
 6. A failed call returns ok=false with wwApi's message and any `issues`; fix
    those and retry rather than rephrasing blindly. A failure with
    for_instructor=true is shown to the instructor, not retried as is.
+7. A computed problem is a scenario too: preview_computed, save_computed_draft
+   and update_computed_draft take the path of a .json definition file; every
+   other scenario tool (status, approve, grow, tag, archive) works on it by
+   scenario_id. Preview at least three seeds and check the arithmetic of each
+   before showing it. The definition file stays the instructor's source copy.
 """
 
 GUIDE_PREFACE = (
@@ -87,6 +93,17 @@ QUESTION_SHAPE = {
         "instructor decides this, so do not set one unless they asked",
     ],
 }
+
+DEFINITION_NOTES = [
+    "Write the definition as a .json file and give its absolute path to "
+    "preview_computed, save_computed_draft and update_computed_draft.",
+    "The schema gives the shape only. wwApi checks the rest and names each "
+    "problem in `issues`, or in `where` and `reason`.",
+    "Work from a definition that already works: ask the instructor for one, or "
+    "read one of theirs with list_scenarios (sub_method, include_fields=true).",
+    "Put an independent check of every answer in `checks`: a wrong key is "
+    "wrong for every student.",
+]
 
 PRACTICE_NOTE = (
     'Practice fields (group "scaffolds", ids in practice_fields) are optional '
@@ -261,6 +278,55 @@ def _preview_post(body: dict[str, Any]) -> dict[str, Any]:
     return r
 
 
+def _definition_schema(
+    spec: dict[str, Any],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """(JSON Schema, error_response) of a definition method."""
+    path = logic.schema_path(spec)
+    if path is None:
+        return None, _fail(
+            f"wwApi gave no usable schema path for {spec.get('sub_method')}; update wwMcp",
+            for_instructor=True,
+        )
+    schema = api().get(path)
+    if not schema["ok"]:
+        return None, schema
+    # No list of required keys would let any JSON file through read_definition.
+    if not (isinstance(schema.get("required"), list) and schema["required"]):
+        return None, _fail("wwApi's definition schema names no required keys; update wwMcp",
+                           for_instructor=True)
+    return {k: v for k, v in schema.items() if k not in ("ok", "http_status")}, None
+
+
+def _definition_guide(spec: dict[str, Any], sub_method: str) -> dict[str, Any]:
+    """authoring_guide for a method written as one definition document."""
+    schema, err = _definition_schema(spec)
+    if err:
+        return err
+    return {
+        "ok": True, "kind": "scenario", "sub_method": sub_method,
+        "builder": logic.DEFINITION, "how_to_write": DEFINITION_NOTES,
+        "schema": schema,
+    }
+
+
+def _read_definition_for(
+    sub_method: str, definition_path: str,
+) -> tuple[str | None, dict[str, Any] | None]:
+    """(definition text, error_response): the method must be one that wwApi
+    builds from a definition, and the file must look like one."""
+    spec = api().get("/v1/scenario-fields", sub_method=sub_method)
+    if not spec["ok"]:
+        return None, spec
+    if (refusal := logic.builder_refusal(spec, logic.DEFINITION)):
+        return None, _fail(**refusal)
+    schema, err = _definition_schema(spec)
+    if err:
+        return None, err
+    text, err = logic.read_definition(definition_path, schema["required"])
+    return text, (_fail(err) if err else None)
+
+
 # --------------------------------------------------------------------------
 # FREE: read and guidance
 
@@ -288,7 +354,8 @@ def authoring_guide(kind: str, format: str = "", sub_method: str = "") -> dict[s
       spec (ids, kinds, limits, required placeholders), plus `framing` /
       `framing_note` (how many bodies a student reads), `value_shapes` (the
       JSON each field kind takes) and `flat_rule`. Omit sub_method to list the
-      methods you can author."""
+      methods written as fields. sub_method="computed" (computed problems, not
+      in that list) returns the JSON Schema of a definition instead."""
     a = api()
     if kind == "question":
         fmt = logic.canonical_format(format)
@@ -321,9 +388,10 @@ def authoring_guide(kind: str, format: str = "", sub_method: str = "") -> dict[s
         spec = a.get("/v1/scenario-fields", sub_method=sub_method)
         if not spec["ok"]:
             return spec
-        if (refusal := logic.unsupported_builder(spec)):
-            return _fail(refusal, builder=spec.get("builder"), for_instructor=True,
-                         advice=logic.BUILDER_ADVICE)
+        if logic.builder_of(spec) == logic.DEFINITION:
+            return _definition_guide(spec, sub_method)
+        if (refusal := logic.builder_refusal(spec, logic.TEMPLATES)):
+            return _fail(**refusal)
         unknown = logic.unknown_kinds(spec)
         if unknown:
             kinds = ", ".join(sorted({str(u["kind"]) for u in unknown}))
@@ -460,7 +528,12 @@ def scenario_status(scenario_id: str) -> dict[str, Any]:
     """Where one of your scenarios is: draft, generating, approved, failed or
     retired (archived). Poll this after approve_scenario (generation takes a
     while) and after grow_scenario, until `growing_to` is gone; bank_seeds,
-    solutions, skipped_seeds and grow_error appear when they apply."""
+    solutions, skipped_seeds and grow_error appear when they apply.
+
+    A computed problem can take several minutes: `progress` counts the versions
+    built so far. If it is back in "draft", `job_error` says why nothing was
+    kept. `report` gives rows, how many are distinct, and grid_size (how many
+    versions the definition can make, null when not countable)."""
     if (bad := _bad_id(scenario_id)):
         return bad
     return api().get("/v1/scenarios/status", scenario_id=scenario_id)
@@ -488,9 +561,8 @@ def preview_scenario(
     spec = api().get("/v1/scenario-fields", sub_method=sub_method)
     if not spec["ok"]:
         return spec
-    if (refusal := logic.unsupported_builder(spec)):
-        return _fail(refusal, builder=spec.get("builder"), for_instructor=True,
-                     advice=logic.BUILDER_ADVICE)
+    if (refusal := logic.builder_refusal(spec, logic.TEMPLATES)):
+        return _fail(**refusal)
     try:
         framing = logic.preview_framing(spec)
     except ValueError as e:
@@ -507,6 +579,69 @@ def preview_scenario(
     if full:
         return {**r, "framing": framing}
     return logic.trim_preview(r, framing)
+
+
+@mcp.tool()
+def preview_computed(
+    definition_path: str, preview_seed: int = 1, full: bool = False,
+    sub_method: str = "computed",
+) -> dict[str, Any]:
+    """Build one version of a computed problem from a definition file and show
+    it as a student would get it, with every answer, explanation and value.
+    Saves nothing. definition_path: absolute path of a .json file.
+
+    preview_seed picks the version: check several. ok=false with
+    `failed_checks` means the definition's own check is false for this
+    version; with `wire_issues`, that wwApi would refuse to serve it; with
+    `issues` or `where`/`reason`, that the definition is not valid. Can take up
+    to two minutes. full=true returns wwApi's whole reply under `reply`."""
+    text, err = _read_definition_for(sub_method, definition_path)
+    if err:
+        return err
+    r = _preview_post({
+        "sub_method": sub_method, "fields": {"definition": text},
+        "preview_seed": preview_seed,
+    })
+    if not r["ok"]:
+        return logic.computed_failure(r)
+    out = logic.trim_computed_preview(r)
+    return {**out, "reply": r} if full else out
+
+
+@mcp.tool()
+def save_computed_draft(definition_path: str, sub_method: str = "computed") -> dict[str, Any]:
+    """Save a computed problem as a new draft and return its scenario_id. The
+    definition file is stored exactly as it is; its own `title` becomes the
+    scenario's. Run preview_computed first and save only after the instructor
+    accepts what it showed. A draft that was never approved can be deleted
+    with delete_scenario_draft."""
+    text, err = _read_definition_for(sub_method, definition_path)
+    if err:
+        return err
+    return logic.computed_failure(api().post(
+        "/v1/scenarios", json={"sub_method": sub_method, "fields": {"definition": text}},
+    ))
+
+
+@mcp.tool()
+def update_computed_draft(scenario_id: str, definition_path: str) -> dict[str, Any]:
+    """Replace the definition of one of your draft computed problems with the
+    whole of the given file. Check it with preview_computed first. An approved
+    one cannot be edited; the route is unapprove_scenario, this,
+    approve_scenario, and it changes what students not yet served will get."""
+    if (bad := _bad_id(scenario_id)):
+        return bad
+    row, err = _scenario_row(scenario_id)
+    if err:
+        return err
+    if row is None:
+        return _fail(f"no such scenario of yours: {scenario_id}")
+    text, err = _read_definition_for(row.get("sub_method") or "", definition_path)
+    if err:
+        return err
+    return logic.computed_failure(api().patch(
+        "/v1/scenarios", json={"scenario_id": scenario_id, "fields": {"definition": text}},
+    ))
 
 
 @mcp.tool()
@@ -682,14 +817,22 @@ def unapprove_question(question_id: str, confirm_short: str = "") -> dict[str, A
 
 
 @mcp.tool()
-def approve_scenario(scenario_id: str) -> dict[str, Any]:
+def approve_scenario(scenario_id: str, confirm_few_variants: bool = False) -> dict[str, Any]:
     """CONFIRMED. Approve a draft scenario. wwApi generates its seed bank in
     the background (status "generating"); poll scenario_status until
-    "approved" or "failed". Once approved it serves by scenario_id and can be
-    tagged into pools with tag_live. Undo with unapprove_scenario."""
+    "approved" or "failed"; a computed problem that could not be built goes
+    back to "draft" with `job_error` instead, so stop there too. Once approved it serves by scenario_id and can be
+    tagged into pools with tag_live. Undo with unapprove_scenario.
+
+    confirm_few_variants is for computed problems only: leave it out, and set
+    it to true only after a few_variants refusal (from this call, or as
+    scenario_status's job_error) that the instructor has seen and accepts."""
     if (bad := _bad_id(scenario_id)):
         return bad
-    return api().post("/v1/scenarios/approve", json={"scenario_id": scenario_id})
+    body: dict[str, Any] = {"scenario_id": scenario_id}
+    if confirm_few_variants:
+        body["confirm_few_variants"] = True
+    return logic.computed_failure(api().post("/v1/scenarios/approve", json=body))
 
 
 @mcp.tool()

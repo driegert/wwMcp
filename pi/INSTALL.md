@@ -45,6 +45,7 @@ In `PROFILE_TOOLS`, add the authoring profile:
 			"edit_live_question", "tag_live", "untag_live",
 			"archive_question", "delete_question_draft",
 			"archive_scenario", "restore_scenario", "delete_scenario_draft", "grow_scenario",
+			"preview_computed", "save_computed_draft", "update_computed_draft",
 		],
 	},
 ```

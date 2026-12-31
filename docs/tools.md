@@ -9,12 +9,15 @@ and the wwApi route it calls. Tier 2 ("confirmed") tools are the ones in
 | Tier | Tool | wwApi |
 |---|---|---|
 | free | `whoami` | `GET /v1/whoami` + profile, base URL |
-| free | `authoring_guide` | `GET /v1/scenario-fields` + `GET /v1/draft/chat/prompt`; questions: `GET /v1/draft/questions/prompt` + `GET /v1/methods` |
+| free | `authoring_guide` | `GET /v1/scenario-fields` + `GET /v1/draft/chat/prompt`; questions: `GET /v1/draft/questions/prompt` + `GET /v1/methods`; computed problems: the spec's `schema_url` |
 | free | `list_pools` | `GET /v1/tags` |
 | free | `list_questions` | `GET /v1/questions` (tag/format/status/method filters, compact mode) |
 | free | `list_scenarios` | `GET /v1/scenarios` (method/status filters) |
 | free | `scenario_status` | `GET /v1/scenarios/status` |
 | free | `preview_scenario` | `POST /v1/draft/preview` (variants for focus methods only) |
+| free | `preview_computed` | `GET /v1/scenario-fields`, the schema, `POST /v1/draft/preview`; reads the definition file itself |
+| free | `save_computed_draft` | `POST /v1/scenarios`, from a definition file |
+| free | `update_computed_draft` | `PATCH /v1/scenarios`, from a definition file (server: draft/failed only) |
 | free | `save_question_drafts` | `POST /v1/questions` (batch, all-or-nothing) |
 | free | `save_scenario_draft` | `POST /v1/scenarios` |
 | free | `update_question_draft` | `PATCH /v1/questions/<id>`, drafts only |
@@ -25,7 +28,7 @@ and the wwApi route it calls. Tier 2 ("confirmed") tools are the ones in
 | free | `server_draft_scenario` | `POST /v1/draft/chat` |
 | confirmed | `approve_question` | `POST /v1/questions/<id>/approve` |
 | confirmed | `unapprove_question` | `POST /v1/questions/<id>/unapprove` (impact-gated) |
-| confirmed | `approve_scenario` | `POST /v1/scenarios/approve` (generates in the background) |
+| confirmed | `approve_scenario` | `POST /v1/scenarios/approve` (generates in the background; `confirm_few_variants` for computed problems) |
 | confirmed | `unapprove_scenario` | `POST /v1/scenarios/<id>/unapprove` (impact-gated) |
 | confirmed | `edit_live_question` | same PATCH, approved rows only (no format/tags) |
 | confirmed | `tag_live` | `POST /v1/tags` |

@@ -115,21 +115,47 @@ never passed through in `spec`. A kind with no line in either source makes
 `authoring_guide` fail for that method until wwApi describes it or wwMcp is
 updated.
 
-## Methods not built from fields
+## Computed problems
 
-(2026-12-04.) wwApi's field spec carries `builder`: `"templates"` for a method
+(2026-12-30.) wwApi's field spec carries `builder`: `"templates"` for a method
 authored as fields, `"definition"` for computed problems (one JSON document
-that an engine turns into answers; its spec has no fields). wwMcp has no tools
-for a definition yet, so `authoring_guide` and `preview_scenario` refuse any
-method whose `builder` is not `"templates"` (`for_instructor=true`, with
-`advice`), before any other request is sent. A spec with no `builder` is a
-field-built method on an older wwApi. The test is on `builder`, never on the
-method's name.
+that an engine turns into many versions; its spec has no fields). A spec with
+no `builder` is a field-built method on an older wwApi. Every test is on
+`builder`, never on the method's name; `sub_method="computed"` is only the
+default argument.
 
-The other scenario tools are not gated here; wwApi refuses them. Computed
-problems need a specially flagged key, and an ordinary labelled key gets 403
-for every computed write. Do not put a flagged key in a wwMcp profile until
-the computed-problem tools exist.
+**Three new tools, the rest shared.** `preview_computed`,
+`save_computed_draft` and `update_computed_draft` differ from the scenario
+tools in what they take and show. A saved computed problem is a scenario, so
+status, approve, grow, tag, archive, restore and delete are the existing
+tools. `authoring_guide` returns the definition's schema. Each preview tool
+refuses the other kind and names the right tool. `save_scenario_draft` and
+`update_scenario_draft` are not gated; wwApi validates what they send.
+
+**A definition travels as a file path.** wwApi takes it as JSON text inside a
+JSON string and stores it byte for byte. A file avoids an agent escaping it by
+hand, keeps it out of the context, and leaves the instructor a source copy.
+The tool sends the file's exact text, and only if it is a JSON object of at
+most 64 kB that has every key wwApi's schema requires, so a wrong path cannot
+send another JSON file (a config with keys, say).
+
+**A preview can fail with HTTP 200.** A definition that builds but whose own
+check is false, or that wwApi would refuse to serve, comes back 200 with no
+`payload`. wwMcp reports that as `ok=false`.
+
+**Few versions.** wwApi refuses to approve a definition that makes under ten
+versions unless told otherwise. `confirm_few_variants` is a plain flag, sent
+only when true; the pi prompt shows it, so the instructor sees it on approval.
+It needs no token: unlike `confirm_short`, the finding does not depend on
+other people's problems and cannot change between the two calls.
+
+**Tier.** The three tools are free: they change nothing students see. They
+need a specially flagged key, and an ordinary labelled key gets 403, returned
+with `for_instructor=true`. Give a flagged key to a development profile only.
+
+**Writing rules.** wwApi serves no writing guide for definitions yet, only the
+schema, which gives the shape and not the expression language. The guide says
+so and points at an existing definition (`DEFINITION_NOTES`).
 
 ## Preview errors and the 429 resend
 

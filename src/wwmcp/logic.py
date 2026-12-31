@@ -364,24 +364,41 @@ def unknown_kinds(spec: dict[str, Any]) -> list[dict[str, str]]:
     ]
 
 
-def unsupported_builder(spec: dict[str, Any]) -> str | None:
-    """Refusal message when wwApi builds this method from something other than
-    fields, or None when it is a field-built method. `builder` is "templates"
-    for a method authored as fields; a wwApi that predates the key has only
-    such methods. Branch on this, never on the method's name."""
-    builder = spec.get("builder")
-    if builder is None or builder == "templates":
+TEMPLATES, DEFINITION = "templates", "definition"
+
+
+def builder_of(spec: dict[str, Any]) -> str:
+    """What wwApi builds this method from: "templates" (authored as fields) or
+    "definition" (one JSON document). A wwApi that predates the key has only
+    field-built methods. Branch on this, never on the method's name."""
+    return spec.get("builder") or TEMPLATES
+
+
+def builder_refusal(spec: dict[str, Any], want: str) -> dict[str, Any] | None:
+    """Refusal (keyword arguments for a failed reply) when a tool made for
+    `want` methods is given another kind, or None when it fits."""
+    have = builder_of(spec)
+    if have == want:
         return None
-    return (
-        f"wwApi builds {spec.get('sub_method')} from a {builder!r} document, not "
-        "from fields, and this wwMcp has no tools for that yet"
-    )
-
-
-BUILDER_ADVICE = (
-    "Do not draft, preview or save this method here. Tell the instructor it "
-    "has to be written outside wwMcp for now."
-)
+    method = spec.get("sub_method")
+    out: dict[str, Any] = {"builder": have}
+    if have == DEFINITION:
+        out["message"] = (
+            f"{method} is written as one definition document, not as fields; use "
+            "preview_computed, save_computed_draft and update_computed_draft"
+        )
+    elif have == TEMPLATES:
+        out["message"] = (
+            f"{method} is written as fields, not as a definition; use "
+            "preview_scenario, save_scenario_draft and update_scenario_draft"
+        )
+    else:
+        out["message"] = (
+            f"wwApi builds {method} from a {have!r} document, and this wwMcp has "
+            "no tools for that"
+        )
+        out["for_instructor"] = True
+    return out
 
 
 def preview_framing(spec: dict[str, Any]) -> str:
@@ -483,6 +500,133 @@ def preview_failure(resp: dict[str, Any]) -> dict[str, Any]:
         return resp
     for_instructor, advice = hit
     return {**resp, "for_instructor": for_instructor, "advice": advice}
+
+
+# --------------------------------------------------------------------------
+# Computed problems: a method whose builder is "definition"
+
+DEFINITION_MAX_BYTES = 65_536  # wwApi returns 413 above this
+
+
+def read_definition(path: str, required: list[str]) -> tuple[str | None, str | None]:
+    """Read a definition file -> (text, error). The text is returned exactly
+    as it is in the file (no newline translation): wwApi stores it byte for
+    byte. Only a JSON object with every `required` key (from wwApi's schema)
+    is let through, so a wrong path cannot send some other file, such as a
+    config that holds keys. Whether the definition is good is wwApi's job."""
+    p = Path(path).expanduser()
+    if not p.is_absolute():
+        return None, f"definition_path must be absolute: {path}"
+    if not p.is_file():
+        return None, f"not a file: {p}"
+    try:
+        if (size := p.stat().st_size) > DEFINITION_MAX_BYTES:
+            return None, f"{p} is {size} bytes; the limit is {DEFINITION_MAX_BYTES}"
+        text = p.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return None, f"{p} is not UTF-8 text"
+    except OSError as e:
+        return None, f"could not read {p}: {e}"
+    try:
+        doc = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        return None, f"{p} is not valid JSON: {e}"
+    if not isinstance(doc, dict):
+        return None, f"{p} must hold one JSON object"
+    if (missing := [k for k in required if k not in doc]):
+        return None, (
+            f"{p} does not look like a definition (no {', '.join(missing)}); "
+            "nothing was sent"
+        )
+    return text, None
+
+
+def _computed_part(p: dict[str, Any]) -> dict[str, Any]:
+    out = {"id": p.get("id"), "text": p.get("text")}
+    answer = p.get("answer")
+    if isinstance(answer, dict):
+        # test_points are grading internals: many numbers, nothing to review.
+        out["answer"] = {k: v for k, v in answer.items() if k != "test_points"}
+    if p.get("explanation"):
+        out["explanation"] = p["explanation"]
+    return out
+
+
+def _not_true(rows: Any) -> list[Any]:
+    return [r for r in rows or [] if not (isinstance(r, dict) and r.get("result") is True)]
+
+
+def trim_computed_preview(resp: dict[str, Any]) -> dict[str, Any]:
+    """What a reviewer reads of a definition preview: the rendered text, every
+    part with its answer and explanation, and the values of this version.
+
+    wwApi answers 200 for a definition that builds but may not be served (a
+    failed check, or a row it would refuse) and then sends no `payload`; that
+    is ok=false here. The body's own `ok` is not used: the client overwrites
+    it with the HTTP outcome."""
+    payload = resp.get("payload")
+    out: dict[str, Any] = {"ok": isinstance(payload, dict), "preview_seed": resp.get("preview_seed")}
+    if not out["ok"]:
+        wire = resp.get("wire_issues") or []
+        failed = resp.get("failed_check")
+        if failed:
+            out["error"] = f"a check in the definition is false for this version: {failed}"
+        elif wire:
+            out["error"] = "wwApi would refuse to serve this version"
+        else:
+            out["error"] = "wwApi sent no rendered problem and gave no reason"
+        out["failed_checks"] = _not_true(resp.get("checks"))
+        out["wire_issues"] = wire
+        out["values"] = resp.get("values")
+        return out
+    out["title"] = (payload.get("template") or {}).get("title")
+    out["question_text"] = payload.get("question_text")
+    out["parts"] = [_computed_part(p) for p in payload.get("questions") or [] if isinstance(p, dict)]
+    out["values"] = resp.get("values")
+    out["checks_passed"] = len(resp.get("checks") or [])
+    return out
+
+
+_COMPUTED_ADVICE = {
+    "preview_busy": (False, _PREVIEW_ADVICE["preview_busy"][1]),
+    "preview_timeout": (True, (
+        "Building one version took too long and was stopped. Show the instructor; "
+        "the definition needs less work per version (smaller simulations). Do not "
+        "resend the same definition."
+    )),
+    "few_variants": (True, (
+        "This definition can make only a few different versions (grid_size), so "
+        "students would see repeats. Show the instructor. Either widen the "
+        "parameters, or, only if they accept it, call approve_scenario again with "
+        "confirm_few_variants=true."
+    )),
+}
+
+KEY_ADVICE = (
+    "This wwMcp profile's key may not do this. Computed problems need a key that "
+    "is set up for them on wwApi. Tell the instructor; do not retry."
+)
+
+
+def computed_failure(resp: dict[str, Any]) -> dict[str, Any]:
+    """A failed call about a computed problem, with advice where wwApi's
+    message is not enough. Anything else is returned as it came."""
+    if resp.get("ok"):
+        return resp
+    if resp.get("http_status") == 403:
+        return {**resp, "for_instructor": True, "advice": KEY_ADVICE}
+    hit = _COMPUTED_ADVICE.get(resp.get("code"))
+    if hit is None:
+        return resp
+    return {**resp, "for_instructor": hit[0], "advice": hit[1]}
+
+
+def schema_path(spec: dict[str, Any]) -> str | None:
+    """The spec's `schema_url` when it is a path on this same wwApi. Anything
+    else is None: requests carry the key, so they never follow a URL to
+    another host."""
+    url = spec.get("schema_url")
+    return url if isinstance(url, str) and url.startswith("/v1/") else None
 
 
 # --------------------------------------------------------------------------

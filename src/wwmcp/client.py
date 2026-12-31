@@ -56,17 +56,21 @@ class WwApi:
             out["ok"] = True
             out["http_status"] = r.status_code
             return out
-        # wwApi errors: {"error": {"status", "message", "code"?}, "issues"?: [...]}
+        # wwApi errors: {"error": {"status", "message", "code"?, "where"?,
+        # "reason"?}, "issues"?: [...], "grid_size"?: n}
         err = body.get("error") if isinstance(body, dict) else None
         out = {"ok": False, "http_status": r.status_code}
         if isinstance(err, dict):
             out["error"] = err.get("message") or str(err)
-            if err.get("code"):
-                out["code"] = err["code"]
+            for k in ("code", "where", "reason"):
+                if err.get(k):
+                    out[k] = err[k]
         else:
             out["error"] = str(err or body)
         if isinstance(body, dict) and body.get("issues") is not None:
             out["issues"] = body["issues"]
+        if isinstance(body, dict) and body.get("grid_size") is not None:
+            out["grid_size"] = body["grid_size"]
         return out
 
     def get(self, path: str, **params: Any) -> dict[str, Any]:

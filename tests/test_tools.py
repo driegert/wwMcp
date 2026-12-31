@@ -228,15 +228,137 @@ DEFINITION_SPEC = {"ok": True, "sub_method": "computed", "builder": "definition"
                    "schema_url": "/v1/computed/schema?version=1", "fields": []}
 
 
-def test_a_method_not_built_from_fields_is_refused_and_nothing_is_sent(monkeypatch):
-    api = routed(monkeypatch, {("GET", SPEC): DEFINITION_SPEC})
+SCHEMA = "/v1/computed/schema?version=1"
+SCHEMA_REPLY = {"ok": True, "http_status": 200, "type": "object", "required": ["version", "parts"]}
+PATHS = ("preview_computed", "save_computed_draft", "update_computed_draft")
+
+
+def definition_file(tmp_path, text='{"version": 1, "parts": []}'):
+    f = tmp_path / "d.json"
+    f.write_bytes(text.encode())
+    return str(f)
+
+
+def test_the_guide_for_a_definition_method_is_its_schema(monkeypatch):
+    routed(monkeypatch, {("GET", SPEC): DEFINITION_SPEC,
+                         ("GET", SCHEMA): SCHEMA_REPLY})
+    r = server.authoring_guide("scenario", sub_method="computed")
+    assert r["ok"] and r["schema"] == {"type": "object", "required": ["version", "parts"]} and r["how_to_write"]
+
+
+@pytest.mark.parametrize("url", ["https://elsewhere.example/v1/x", "//elsewhere.example/v1/", None, 3])
+def test_the_schema_is_never_fetched_from_another_host(monkeypatch, url):
+    api = routed(monkeypatch, {("GET", SPEC): {**DEFINITION_SPEC, "schema_url": url}})
+    r = server.authoring_guide("scenario", sub_method="computed")
+    assert not r["ok"] and r["for_instructor"] and len(api.calls) == 1
+
+
+def test_each_preview_tool_refuses_the_other_kind(monkeypatch, tmp_path):
+    f = definition_file(tmp_path)
+    api = routed(monkeypatch, {("GET", SPEC): DEFINITION_SPEC, ("GET", SCHEMA): SCHEMA_REPLY})
+    r = server.preview_scenario("computed", {"definition": "{}"})
+    assert not r["ok"] and all(t in r["error"] for t in PATHS)
+    api.routes[("GET", SPEC)] = FOCUS_SPEC  # no `builder`: an older wwApi
+    for r in (server.preview_computed(f, sub_method="single_mean"),
+              server.save_computed_draft(f, sub_method="single_mean")):
+        assert not r["ok"] and "preview_scenario" in r["error"]
+    api.routes[("GET", SPEC)] = {**DEFINITION_SPEC, "builder": "riddle"}
     for r in (server.authoring_guide("scenario", sub_method="computed"),
-              server.preview_scenario("computed", {"definition": "{}"})):
-        assert not r["ok"] and r["builder"] == "definition" and r["for_instructor"] is True
-        assert "'definition'" in r["error"] and "computed" in r["error"]
-        assert r["advice"] == server.logic.BUILDER_ADVICE
-    # only the spec was read: no rules fetch, no preview
-    assert {c[1] for c in api.calls} == {SPEC} and api.sent("POST") == []
+              server.preview_scenario("computed", {}), server.preview_computed(f)):
+        assert not r["ok"] and r["for_instructor"] and "riddle" in r["error"]
+    assert api.sent("POST") == []
+
+
+def test_the_definition_is_sent_byte_for_byte(monkeypatch, tmp_path):
+    text = '{\r\n  "version": 1,\n "title": "\u00e9 \\\\(x\\\\)", "parts": [1.50]}\n'
+    f = definition_file(tmp_path, text)
+    row = {"scenario_id": "cp_x_01", "sub_method": "computed", "status": "draft"}
+    api = routed(monkeypatch, {("GET", SPEC): DEFINITION_SPEC, ("GET", SCHEMA): SCHEMA_REPLY, ("POST", "/v1/scenarios"): OK,
+                               ("PATCH", "/v1/scenarios"): OK,
+                               ("GET", "/v1/scenarios"): {"ok": True, "mine": [row]}})
+    assert server.save_computed_draft(f)["ok"]
+    assert server.update_computed_draft("cp_x_01", f)["ok"]
+    assert [b for _, _, b in api.writes()] == [
+        {"sub_method": "computed", "fields": {"definition": text}},
+        {"scenario_id": "cp_x_01", "fields": {"definition": text}},
+    ]
+
+
+def test_update_computed_needs_an_own_definition_scenario(monkeypatch, tmp_path):
+    f = definition_file(tmp_path)
+    row = {"scenario_id": "sm_x_01", "sub_method": "single_mean", "status": "draft"}
+    api = routed(monkeypatch, {("GET", SPEC): FOCUS_SPEC,
+                               ("GET", "/v1/scenarios"): {"ok": True, "mine": [row]}})
+    assert "no such scenario" in server.update_computed_draft("cp_x_09", f)["error"]
+    assert "update_scenario_draft" in server.update_computed_draft("sm_x_01", f)["error"]
+    assert not server.update_computed_draft("../x", f)["ok"] and api.writes() == []
+
+
+def test_only_a_json_object_leaves_the_machine(monkeypatch, tmp_path):
+    api = routed(monkeypatch, {("GET", SPEC): DEFINITION_SPEC, ("GET", SCHEMA): SCHEMA_REPLY})
+    for text in ("secret=1", "[1]", '"x"', "", "{" + " " * 65_536 + "}", "[" * 60_000,
+                 '{"default_profile": "dev", "profiles": {"dev": {"api_key": "k"}}}'):
+        assert not server.preview_computed(definition_file(tmp_path, text))["ok"]
+    assert not server.preview_computed("d.json")["ok"]
+    assert not server.preview_computed(str(tmp_path))["ok"]
+    (tmp_path / "latin.json").write_bytes(b'{"t": "\xe9"}')
+    assert "UTF-8" in server.preview_computed(str(tmp_path / "latin.json"))["error"]
+    # a schema that requires nothing would let any JSON file through
+    api.routes[("GET", SCHEMA)] = {"ok": True, "type": "object"}
+    assert not server.save_computed_draft(definition_file(tmp_path))["ok"]
+    assert api.sent("POST") == []
+
+
+BUILT = {"ok": True, "http_status": 200, "preview_seed": 4, "values": {"s": 5},
+         "checks": [{"where": "checks[1]", "text": "s > 0", "result": True}], "wire_issues": [],
+         "payload": {"template": {"title": "T"}, "question_text": "Q", "questions": [
+             {"id": "s", "text": "Find s", "explanation": "2 + 3", "type": "numeric",
+              "answer": {"format": "numeric", "resolved": {"answer": 5}, "test_points": [1]}}]}}
+
+
+def test_computed_preview_shows_answers_and_values(monkeypatch, tmp_path):
+    api = routed(monkeypatch, {("GET", SPEC): DEFINITION_SPEC, ("GET", SCHEMA): SCHEMA_REPLY, ("POST", PREVIEW): BUILT})
+    r = server.preview_computed(definition_file(tmp_path), preview_seed=4)
+    assert r["ok"] and r["title"] == "T" and r["values"] == {"s": 5} and r["checks_passed"] == 1
+    assert r["parts"] == [{"id": "s", "text": "Find s", "explanation": "2 + 3",
+                           "answer": {"format": "numeric", "resolved": {"answer": 5}}}]
+    assert api.sent("POST", PREVIEW)[0][2]["preview_seed"] == 4 and "reply" not in r
+    assert server.preview_computed(definition_file(tmp_path), full=True)["reply"]["payload"]
+
+
+def test_a_200_preview_without_a_payload_is_a_failure(monkeypatch, tmp_path):
+    # the client has already set ok=True from the HTTP status
+    bad = {"where": "checks[2]", "text": "s == 0", "result": False}
+    base = {k: v for k, v in BUILT.items() if k != "payload"}
+    f = definition_file(tmp_path)
+    api = routed(monkeypatch, {("GET", SPEC): DEFINITION_SPEC, ("GET", SCHEMA): SCHEMA_REPLY, ("POST", PREVIEW): {
+        **base, "checks": [*BUILT["checks"], bad], "failed_check": "s == 0"}})
+    r = server.preview_computed(f)
+    assert r["ok"] is False and "s == 0" in r["error"] and r["failed_checks"] == [bad]
+    api.routes[("POST", PREVIEW)] = {**base, "wire_issues": ["two choices read the same"]}
+    r = server.preview_computed(f)
+    assert r["ok"] is False and r["wire_issues"] and r["failed_checks"] == []
+
+
+def test_a_key_that_may_not_write_computed_problems_is_told_so(monkeypatch, tmp_path):
+    no = {"ok": False, "http_status": 403, "error": "no"}
+    routed(monkeypatch, {("GET", SPEC): DEFINITION_SPEC, ("GET", SCHEMA): SCHEMA_REPLY, ("POST", PREVIEW): no,
+                         ("POST", "/v1/scenarios"): no})
+    f = definition_file(tmp_path)
+    for r in (server.preview_computed(f), server.save_computed_draft(f)):
+        assert not r["ok"] and r["for_instructor"] and r["advice"] == server.logic.KEY_ADVICE
+
+
+def test_few_variants_is_confirmed_only_when_asked(monkeypatch):
+    approve = "/v1/scenarios/approve"
+    few = {"ok": False, "http_status": 409, "code": "few_variants", "grid_size": 3, "error": "few"}
+    api = routed(monkeypatch, {("POST", approve): few})
+    r = server.approve_scenario("cp_x_01")
+    assert r["for_instructor"] and "confirm_few_variants" in r["advice"] and r["grid_size"] == 3
+    api.routes[("POST", approve)] = OK
+    assert server.approve_scenario("cp_x_01", confirm_few_variants=True) == OK
+    assert [b for _, _, b in api.sent("POST", approve)] == [
+        {"scenario_id": "cp_x_01"}, {"scenario_id": "cp_x_01", "confirm_few_variants": True}]
 
 
 def test_builder_templates_or_absent_is_authored_as_before(monkeypatch):
@@ -537,3 +659,15 @@ def test_untag_live_sends_no_impact_check(monkeypatch):
     api = routed(monkeypatch, {**scen_rows(row), ("DELETE", "/v1/tags"): OK})
     assert server.untag_live("t", scenario_id="sm_x_01")["ok"]
     assert api.sent("POST", IMPACT) == [] and [c[0] for c in api.writes()] == ["DELETE"]
+
+
+def test_the_client_keeps_wwapis_refusal_detail():
+    import httpx
+    from wwmcp.client import WwApi
+    from wwmcp.config import Profile
+    body = {"error": {"status": 422, "message": "m", "code": "eval_error",
+                      "where": "derived.k", "reason": "r"}, "grid_size": 3}
+    api = WwApi(Profile("t", "http://wwapi.test", "k"),
+                httpx.MockTransport(lambda req: httpx.Response(422, json=body)))
+    assert api.post("/x") == {"ok": False, "http_status": 422, "error": "m", "code": "eval_error",
+                              "where": "derived.k", "reason": "r", "grid_size": 3}

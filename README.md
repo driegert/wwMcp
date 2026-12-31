@@ -1,8 +1,8 @@
 # wwMcp
 
 MCP server for authoring [wwApi](../wwApi) content from a pi agent: concept
-questions (true/false, multiple choice) and base scenarios. A thin client of
-wwApi `/v1`, bound at launch to one wwApi. Docs:
+questions (true/false, multiple choice), base scenarios and computed problems.
+A thin client of wwApi `/v1`, bound at launch to one wwApi. Docs:
 
 - [docs/design.md](docs/design.md): design and decisions
 - [docs/tools.md](docs/tools.md): the tools and the wwApi routes they call

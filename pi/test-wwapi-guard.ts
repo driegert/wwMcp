@@ -38,6 +38,10 @@ ok("answer and id are shown before the text", shown.indexOf("question_id") < sho
 ok("nothing is truncated", !shown.includes("truncated") && summary({ changes: { text: "y".repeat(5000) } })!.includes("y".repeat(5000)));
 const gated = summary({ tag: "t", total: 12, confirm_short: "3f9a0c1d2e", scenario_id: "owa_x_01" })!;
 ok("confirm_short token is shown whole, and with total before the tag", gated.includes('"confirm_short": "3f9a0c1d2e"') && gated.indexOf("scenario_id") < gated.indexOf("confirm_short") && gated.indexOf("confirm_short") < gated.indexOf("total") && gated.indexOf("total") < gated.indexOf('"tag"'));
+const few = summary({ confirm_few_variants: true, scenario_id: "cp_x_01" })!;
+ok("confirm_few_variants is shown", few.includes('"confirm_few_variants": true') && few.indexOf("scenario_id") < few.indexOf("confirm_few_variants"));
+for (const t of ["preview_computed", "save_computed_draft", "update_computed_draft"])
+	ok(`${t} is free`, (await run(`mcp__wwapi__${t}`, ui(false))) === undefined);
 for (const [l, c] of out) console.log((c ? "PASS " : "FAIL ") + l);
 console.log(asked[0]);
 process.exit(out.every(([, c]) => c) ? 0 : 1);

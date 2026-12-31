@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -35,6 +36,7 @@ EXPECTED_TOOLS = {
     "unapprove_scenario", "edit_live_question", "tag_live", "untag_live",
     "archive_question", "delete_question_draft",
     "archive_scenario", "restore_scenario", "delete_scenario_draft", "grow_scenario",
+    "preview_computed", "save_computed_draft", "update_computed_draft",
 }
 GROW_CAP = 50  # wwApi's default WWAPI_USER_SEEDS_MAX
 
@@ -54,6 +56,18 @@ SM_FIELDS = {
     "flavor_null": "", "flavor_alt": "",
     "null_range": [13, 20], "n_range": [20, 60], "sd_range": [1, 3],
     "null_dp": 0, "obs_dp": 0,
+}
+
+# A computed problem with 81 versions, no simulation: builds in seconds.
+DEFINITION = {
+    "version": 1, "title": "Smoke test sum",
+    "params": {"a": {"int": {"min": 2, "max": 10}}, "b": {"int": {"min": 2, "max": 10}}},
+    "derived": {"s": "a + b"},
+    "checks": ["near(s - b, a)"],
+    "text": "Let \\(a = [[a]]\\) and \\(b = [[b]]\\).",
+    "parts": [{"id": "s", "text": "Find \\(a + b\\).",
+               "answer": {"format": "numeric", "key": "s", "exact": True},
+               "explanation": "\\([[a]] + [[b]] = [[s]]\\)."}],
 }
 
 # One-way ANOVA (single framing, spec-driven), from wwApi R/scaffold_llm.R.
@@ -443,6 +457,54 @@ async def run(llm: bool, owner: str) -> int:
                 gone = check((await call("list_scenarios", scenario_id=owa_id))["n"] == 0,
                              "a deleted scenario draft is gone")
                 owa_deleted = ok_del and gone
+
+        # --- computed problems: never approved, so the draft can be deleted
+        g = await call("authoring_guide", kind="scenario", sub_method="computed")
+        if g.get("http_status") in (400, 404):
+            print("     NOTE this wwApi has no computed problems; those checks skipped")
+            incomplete.append("computed problems skipped")
+        else:
+            check(g.get("ok") and "parts" in ((g.get("schema") or {}).get("properties") or {}),
+                  "authoring_guide computed returns the definition schema", str(g)[:300])
+            r = await call("preview_scenario", sub_method="computed", fields={})
+            check(not r.get("ok") and "preview_computed" in r.get("error", ""),
+                  "preview_scenario points at preview_computed", str(r))
+            with tempfile.TemporaryDirectory() as d:
+                f = Path(d) / "sum.json"
+                f.write_text(json.dumps(DEFINITION, indent=2))
+                pv = await call("preview_computed", definition_path=str(f), preview_seed=2)
+                if pv.get("http_status") == 403:
+                    check(pv.get("for_instructor") is True and pv.get("advice"),
+                          "preview_computed: a key that may not is told so", str(pv))
+                    incomplete.append("computed writes skipped (this key may not write them)")
+                elif busy(pv):
+                    incomplete.append("computed problems skipped (preview stayed busy)")
+                else:
+                    v = pv.get("values") or {}
+                    part = (pv.get("parts") or [{}])[0]
+                    check(pv.get("ok") and v.get("s") == v.get("a", 0) + v.get("b", 0)
+                          and (part.get("answer") or {}).get("resolved") == {"answer": v.get("s")}
+                          and part.get("explanation"),
+                          "preview_computed shows text, answer, explanation, values", str(pv)[:400])
+                    bad = Path(d) / "bad.json"
+                    bad.write_text(json.dumps({**DEFINITION, "checks": ["s == 0"]}))
+                    r = await call("preview_computed", definition_path=str(bad))
+                    check(not r.get("ok") and r.get("failed_checks") and "s == 0" in r.get("error", ""),
+                          "preview_computed: a false check is ok=false", str(r)[:300])
+                    bad.write_text(json.dumps({**DEFINITION, "bogus": 1}))
+                    r = await call("save_computed_draft", definition_path=str(bad))
+                    check(not r.get("ok") and r.get("issues"), "save_computed_draft reports issues", str(r)[:300])
+                    s = await call("save_computed_draft", definition_path=str(f))
+                    cid = s.get("scenario_id") or ""
+                    if check(s.get("ok") and cid, "save_computed_draft", str(s)[:300]):
+                        f.write_text(json.dumps({**DEFINITION, "title": "Smoke test sum 2"}, indent=2))
+                        u = await call("update_computed_draft", scenario_id=cid, definition_path=str(f))
+                        ls = await call("list_scenarios", scenario_id=cid, include_fields=True)
+                        got = ((ls.get("scenarios") or [{}])[0].get("fields") or {})
+                        check(u.get("ok") and got.get("definition") == f.read_text(),
+                              "update_computed_draft stores the file exactly", str(u)[:200] + str(got)[:200])
+                        r = await call("delete_scenario_draft", scenario_id=cid)
+                        check(r.get("ok"), "delete_scenario_draft removes the computed draft", str(r))
 
         # --- server-side drafting
         with tempfile.TemporaryDirectory() as d:
